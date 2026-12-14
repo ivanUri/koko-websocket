@@ -30,3 +30,6 @@ test {
     _ = @import("write_queue.zig");
     _ = @import("heartbeat.zig");
 }
+
+pub const Nonblocking = @import("nonblocking.zig").Nonblocking;
+test { _ = @import("nonblocking.zig"); }
