@@ -116,6 +116,8 @@ pub const Connection = struct {
             if (!h.opcode.isControl() and self.kind == .text)
                 try self.utf8.feed(out, h.fin and self.offset == h.len);
             if (self.offset != h.len) return null;
+            if (!h.opcode.isControl() and self.kind == .text and h.len == 0 and h.fin)
+                try self.utf8.feed("", true);
             self.current = null;
             if (h.opcode.isControl()) {
                 const payload = dest[0..h.len];
@@ -266,4 +268,18 @@ test "tolerate inbound 1010 without originating it as server" {
     try t.expectEqual(@as(u16, 1010), close.closeCode().?);
     try t.expectError(error.InvalidCloseCode, server.write(&buf, .close, close.payload, null));
     try t.expectEqual(6, (try client.reply(&buf, close, test_key)).?);
+}
+
+
+test "empty final continuation rejects incomplete UTF-8" {
+    try reject("\x01\x01\xc2\x80\x00", error.InvalidUtf8);
+}
+
+test "empty terminal frame accepts complete UTF-8" {
+    var storage: [8]u8 = undefined;
+    var c = Connection.init(.server, &storage);
+    var bytes: []const u8 = "\x01\x02\xc2\xa2\x80\x00";
+    const event = (try c.read(&bytes)).?;
+    try t.expectEqual(frame.Opcode.text, event.opcode);
+    try t.expectEqualStrings("¢", event.payload);
 }

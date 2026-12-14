@@ -14,6 +14,7 @@ pub fn Session(comptime Stream: type) type {
         tx: []u8,
         pending: Bytes = "",
         ready: bool = false,
+        requested: bool = false,
 
         pub fn init(stream: Stream, peer: frame.Peer, storage: []u8, rx: []u8, tx: []u8) Self {
             return .{ .stream = stream, .conn = codec.Connection.init(peer, storage), .rx = rx, .tx = tx };
@@ -51,11 +52,13 @@ pub fn Session(comptime Stream: type) type {
 
         /// Inspect path, origin and host before accepting an upgrade.
         pub fn request(self: *Self) !hs.Request {
-            if (self.conn.peer != .client) return error.InvalidState;
-            return hs.parseRequest(try self.header());
+            if (self.conn.peer != .client or self.ready or self.requested) return error.InvalidState;
+            const req = try hs.parseRequest(try self.header());
+            self.requested = true;
+            return req;
         }
         pub fn accept(self: *Self, req: hs.Request, selected: ?Bytes) !void {
-            if (self.conn.peer != .client or self.ready) return error.InvalidState;
+            if (self.conn.peer != .client or self.ready or !self.requested) return error.InvalidState;
             try self.stream.writeAll(try req.response(self.tx, selected));
             self.ready = true;
         }
@@ -127,4 +130,29 @@ test "upgrade and first frame share a single read" {
     var s = Session(*Mock).init(&m, .client, &data, &rx, &tx);
     try s.accept(try s.request(), null);
     try std.testing.expectEqualStrings("Z", (try s.receive()).payload);
+}
+
+
+test "server upgrade may only be requested once" {
+    const Mock = struct {
+        input: Bytes,
+        pub fn read(self: *@This(), dst: []u8) !usize {
+            const n = @min(dst.len, self.input.len);
+            @memcpy(dst[0..n], self.input[0..n]);
+            self.input = self.input[n..];
+            return n;
+        }
+        pub fn writeAll(_: *@This(), _: Bytes) !void {}
+        pub fn random(_: *@This(), dst: []u8) !void { @memset(dst, 0); }
+    };
+    var mock = Mock{ .input = "GET / HTTP/1.1\r\nHost: example.org\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n" };
+    var data: [16]u8 = undefined;
+    var rx: [512]u8 = undefined;
+    var tx: [512]u8 = undefined;
+    var session = Session(*Mock).init(&mock, .client, &data, &rx, &tx);
+    const request = try session.request();
+    try std.testing.expectError(error.InvalidState, session.request());
+    try session.accept(request, null);
+    try std.testing.expectError(error.InvalidState, session.request());
+    try std.testing.expectError(error.InvalidState, session.accept(request, null));
 }

@@ -133,7 +133,9 @@ fn parse(bytes: Bytes, response: bool) !Headers {
         } else if (eq(name, "Host")) try once(&h.host, v) else if (eq(name, "Origin")) try once(&h.origin, v) else if (eq(name, "Sec-WebSocket-Key")) try once(&h.key, v) else if (eq(name, "Sec-WebSocket-Accept")) try once(&h.accept, v) else if (eq(name, "Sec-WebSocket-Version")) try once(&h.version, v) else if (eq(name, "Sec-WebSocket-Protocol")) try once(&h.protocol, v) else if (eq(name, "Content-Length")) try once(&h.length, v) else if (eq(name, "Transfer-Encoding") or (response and eq(name, "Sec-WebSocket-Extensions"))) return error.UnsupportedHeader;
     }
     if (!upgrade or !connection) return error.MissingUpgrade;
-    if (h.length) |len| if (response or !mem.eql(u8, len, "0")) return error.BadHeader;
+    if (h.length != null) return error.BadHeader;
+    if (response and (h.key != null or h.version != null or h.host != null)) return error.BadHeader;
+    if (!response and h.accept != null) return error.BadHeader;
     return h;
 }
 
@@ -175,4 +177,16 @@ test "reject malformed upgrade, extensions, body and ambiguous headers" {
     const response = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n";
     try t.expectError(error.UnsupportedHeader, req.verify(response ++ "Sec-WebSocket-Extensions: x\r\n\r\n"));
     try t.expectError(error.BadProtocol, req.verify(response ++ "Sec-WebSocket-Protocol: bogus\r\n\r\n"));
+}
+
+
+test "ignore extension offers but reject unexpected extension responses and ambiguous bodies" {
+    const t = std.testing;
+    const base = "GET / HTTP/1.1\r\nHost: example.org\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n";
+    _ = try parseRequest(base ++ "Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n");
+    try t.expectError(error.BadHeader, parseRequest(base ++ "Content-Length: 0\r\n\r\n"));
+    const req = try parseRequest(base ++ "\r\n");
+    const response = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n";
+    try t.expectError(error.UnsupportedHeader, req.verify(response ++ "Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n"));
+    try t.expectError(error.BadHeader, req.verify(response ++ "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"));
 }
