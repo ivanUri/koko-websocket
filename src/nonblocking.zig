@@ -54,20 +54,20 @@ pub const Nonblocking = struct {
     /// Fresh unpredictable key for every client frame; null for server frames.
     /// Data writes preserve capacity for one maximum-size automatic control reply.
     pub fn send(self: *Nonblocking, op: frame.Opcode, payload: []const u8, key: ?[4]u8, now: u64) !void {
-        self.last_now = now;
+        self.last_now = @max(self.last_now, now);
         const n = try frame.encodedSize(payload.len, key != null);
         const capacity = if (op.isControl()) self.queue.available() else self.queue.available() -| reserve;
         if (n > capacity) return error.Backpressure;
         const encoded_len = try self.conn.write(self.scratch, op, payload, key);
         try self.queue.enqueue(self.scratch[0..encoded_len]);
-        if (op == .close and self.close_started == null) self.close_started = now;
+        if (op == .close and self.close_started == null) self.close_started = self.last_now;
     }
 
     /// Stop reading when capacity for an automatic reply is unavailable.
     /// On Backpressure no input is consumed. Retry after draining output.
     /// Client callers supply a fresh key on each invocation.
     pub fn receive(self: *Nonblocking, input: *[]const u8, key: ?[4]u8, now: u64) !?codec.Event {
-        self.last_now = now;
+        self.last_now = @max(self.last_now, now);
         if ((self.conn.peer == .server) != (key != null)) return error.WrongMasking;
         // A terminal driver is stable. In particular, do not turn a repeated
         // receive-after-failure into another protocol close frame.
@@ -75,7 +75,7 @@ pub const Nonblocking = struct {
         if (self.queue.available() < reserve) return error.Backpressure;
         const state_before_read = self.conn.state;
         const event = self.conn.read(input) catch |err| {
-            if (self.close_started == null) self.close_started = now;
+            if (self.close_started == null) self.close_started = self.last_now;
             // Connection.read marks protocol failures terminal. Only an open
             // connection is entitled to emit the one error close; a failure
             // after close_sent must not add a second close frame.
@@ -87,10 +87,10 @@ pub const Nonblocking = struct {
         } orelse return null;
         if (try self.conn.reply(self.scratch, event, key)) |n| try self.queue.enqueue(self.scratch[0..n]);
         if (self.heartbeat) |*h| {
-            h.activity(now);
-            if (event.opcode == .pong) _ = h.pong(now, event.payload);
+            h.activity(self.last_now);
+            if (event.opcode == .pong) _ = h.pong(self.last_now, event.payload);
         }
-        if (event.opcode == .close and self.close_started == null) self.close_started = now;
+        if (event.opcode == .close and self.close_started == null) self.close_started = self.last_now;
         return event;
     }
 
@@ -108,11 +108,11 @@ pub const Nonblocking = struct {
     pub fn writtenAt(self: *Nonblocking, n: usize, now: u64) !void {
         const ping_complete = if (self.pending_ping) |ping| n >= ping.remaining else false;
         try self.queue.consume(n);
-        self.last_now = now;
+        self.last_now = @max(self.last_now, now);
         if (ping_complete) {
             const ping = self.pending_ping.?;
             self.pending_ping = null;
-            if (self.heartbeat) |*h| try h.markPing(now, ping.nonce);
+            if (self.heartbeat) |*h| try h.markPing(self.last_now, ping.nonce);
         } else if (self.pending_ping) |*ping| {
             ping.remaining -= n;
         }
@@ -121,18 +121,18 @@ pub const Nonblocking = struct {
     /// Queue a heartbeat only when no previous output is waiting.
     /// Timeout includes time spent waiting for the queued ping to reach the wire.
     pub fn tick(self: *Nonblocking, now: u64, nonce: [8]u8, key: ?[4]u8) !void {
-        self.last_now = now;
+        self.last_now = @max(self.last_now, now);
         if (self.finished()) return;
         if (self.close_started) |started| {
-            if (now -| started >= self.close_timeout_ms) return error.CloseTimeout;
+            if (self.last_now -| started >= self.close_timeout_ms) return error.CloseTimeout;
         }
         if (self.conn.state != .open) return;
         if (self.heartbeat) |*h| {
             if (self.pending_ping) |ping| {
-                if (now -| ping.queued_at >= self.close_timeout_ms) return error.WriteStallTimeout;
+                if (self.last_now -| ping.queued_at >= self.close_timeout_ms) return error.WriteStallTimeout;
                 return;
             }
-            switch (h.poll(now)) {
+            switch (h.poll(self.last_now)) {
                 .none => {},
                 .timeout => return error.HeartbeatTimeout,
                 .ping => {
@@ -141,7 +141,7 @@ pub const Nonblocking = struct {
                     self.pending_ping = .{
                         .nonce = nonce,
                         .remaining = try frame.encodedSize(8, key != null),
-                        .queued_at = now,
+                        .queued_at = self.last_now,
                     };
                 },
             }
@@ -220,4 +220,21 @@ test "heartbeat timeout starts after the ping is written" {
     try s.writtenAt(10, 100);
     try s.tick(104, nonce, null);
     try std.testing.expectError(error.HeartbeatTimeout, s.tick(105, nonce, null));
+}
+
+test "partial heartbeat writes preserve deadline across stale timestamps" {
+    var message: [16]u8 = undefined;
+    var output: [256]u8 = undefined;
+    var scratch: [131]u8 = undefined;
+    var s = try Nonblocking.init(.client, &message, &output, &scratch, 100);
+    s.heartbeat = try Heartbeat.init(0, 10, 5);
+    const nonce = [8]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    try s.tick(10, nonce, null);
+    try s.writtenAt(3, 20);
+    try std.testing.expectEqual(@as(usize, 7), s.pending_ping.?.remaining);
+    try std.testing.expect(s.heartbeat.?.sent_at == null);
+    try s.writtenAt(7, 19);
+    try std.testing.expectEqual(@as(?u64, 20), s.heartbeat.?.sent_at);
+    try s.tick(24, nonce, null);
+    try std.testing.expectError(error.HeartbeatTimeout, s.tick(25, nonce, null));
 }
