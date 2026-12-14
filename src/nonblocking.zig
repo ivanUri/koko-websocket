@@ -61,6 +61,7 @@ pub const Nonblocking = struct {
     /// Queue a heartbeat only when no previous output is waiting.
     /// Timeout includes time spent waiting for the queued ping to reach the wire.
     pub fn tick(self: *Nonblocking, now: u64, nonce: [8]u8, key: ?[4]u8) !void {
+        if (self.finished()) return;
         if (self.close_started) |started| {
             if (now -| started >= self.close_timeout_ms) return error.CloseTimeout;
         }
