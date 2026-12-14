@@ -15,11 +15,13 @@ validates their combined token budget and rejects cross-field duplicates.
 Native builds/tests, deterministic decoder streams, readiness tests,
 cross-compilation and the masking benchmark pass on the available Windows host.
 Coverage-guided fuzzing is blocked by the Windows Zig backend and is configured
-as a Linux CI job instead.
+as a Linux CI job instead. Handshake encode/decode now preserves every repeated
+`Sec-WebSocket-Protocol` field and rejects inconsistent internal state.
 
 ## 2. Repository state before implementation
 
 - Branch: main, clean at commit 6c4d9c1.
+- Final validated checkout for this report: main at commit d2fb0b0.
 - Declared toolchain: Zig 0.17.1.
 - Local baseline: Zig was absent from PATH; the exact 0.17.1 archive was
   installed under the workspace .tools directory for validation.
@@ -46,6 +48,8 @@ lifecycle and liveness primitives without owning sockets or allocators.
 - P2: the roadmap still described nonblocking queues as unimplemented.
 - P2: repeated protocol offer fields were rejected despite being valid HTTP
   header representation.
+- P1: parsed repeated protocol fields were not emitted by Request.encode(), and
+  manually inconsistent offered/offered_fields state was not rejected.
 
 ## 5. Root causes
 
@@ -61,6 +65,8 @@ into a library error. Documentation lagged behind the merged readiness work.
 - Added InvalidRead checks in HTTP-header and frame-data reads.
 - Added a regression test for oversized stream read counts.
 - Added bounded repeated protocol-field parsing and cross-field duplicate checks.
+- Made Request.encode() emit all parsed protocol fields, added round-trip
+  coverage, and rejected inconsistent count/first-field state.
 - Formatted all build.zig and src files with Zig 0.17.1.
 - Added format, optimization, Linux fuzz and benchmark jobs to CI.
 - Updated the roadmap and this report.
@@ -123,6 +129,8 @@ test failure.
   ReleaseFast and ReleaseSmall.
 - VERIFIED: deterministic random decoder stream test covers 10,000 inputs.
 - VERIFIED: format and native build checks pass.
+- VERIFIED: repeated protocol fields encode/decode losslessly and conflicting
+  internal handshake state is rejected.
 - VERIFIED: cross-compilation builds pass for all three targets above.
 - FAIL: 0 code/test failures observed; the Windows fuzz command is BLOCKED by
   the toolchain and is configured for Linux CI.
