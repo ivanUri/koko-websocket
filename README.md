@@ -1,8 +1,47 @@
 # koko-websocket
 
-Small, transport-independent RFC 6455 framing primitives written in Zig.
+Transport-independent RFC 6455 frame and message codec written in Zig.
 
-**Status: experimental protocol codec, not yet production-ready.** The initial implementation covers parsing/encoding WebSocket wire frames, payload masking, length/RSV/opcode validation, payload size limits, and unit tests. It is **not** a complete WebSocket client or server. Message reassembly, UTF-8 validation, upgrade handshake, TLS, I/O, Autobahn conformance and benchmarks remain to be implemented.
+**Experimental, 0.2.0-dev.** Start after HTTP Upgrade. The caller owns transport,
+TLS, timeouts, write queues and mask key generation. No heap allocation in the
+codec. Autobahn conformance and performance have not been established.
+
+## Receiving messages as a server
+
+Keep one connection and its scratch buffer per peer. Pass each network chunk
+to the loop below, preserving the connection across calls.
+
+```zig
+const ws = @import("websocket");
+var storage: [4096]u8 = undefined;
+var conn = ws.Connection.init(.client, &storage); // remote peer is a client
+var response: [127]u8 = undefined;
+var remaining: []const u8 = chunk;
+while (try conn.read(&remaining)) |event| {
+    if (try conn.reply(&response, event, null)) |n| {
+        try transport.writeAll(response[0..n]);
+    }
+    switch (event.opcode) {
+        .text, .binary => try handleMessage(event.payload),
+        .close => break,
+        else => {},
+    }
+}
+```
+
+Here `chunk`, `transport` and `handleMessage` belong to your application.
+Use disjoint input, output and storage. Copy borrowed events before the next
+read if retaining them. A null event means the chunk was consumed. The storage
+size limits the whole reassembled message, including unfragmented data.
+Control frames have separate storage. Text is validated at message completion.
+Close payloads include the two-byte code when present, accessible via
+`event.closeCode()`. A read error is terminal. Abort the transport on failure.
+
+Use `conn.write(&response, .close, "", null)` to initiate a server close.
+Flush encoded bytes in order and keep reading until the peer closes or a timeout
+expires. State `.closed` describes the protocol, so flush before ending I/O.
+Clients use peer `.server`, a fresh random key for each write/reply and up to
+131 bytes for control output. Use low-level frame.encode for outbound fragments.
 
 ## Build
 

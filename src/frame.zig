@@ -11,7 +11,7 @@ pub const Opcode = enum(u4) {
     pong = 10,
 
     pub fn isControl(self: Opcode) bool {
-        return @intFromEnum(self) >= 8;
+        return @backingInt(self) >= 8;
     }
 };
 
@@ -68,6 +68,27 @@ fn opcodeFromByte(value: u8) ParseError!Opcode {
 /// Parses one frame. Returns null for an incomplete frame.
 /// Caller must retain input bytes and enforce bounded read buffers.
 pub fn parse(input: []const u8, peer: Peer, max_payload_bytes: usize) ParseError!?Frame {
+    const h = (try parseHeader(input, peer, max_payload_bytes)) orelse return null;
+    if (h.len > input.len - h.size) return null;
+    return .{
+        .fin = h.fin,
+        .opcode = h.opcode,
+        .mask_key = h.key,
+        .payload = input[h.size..][0..h.len],
+        .bytes_consumed = h.size + h.len,
+    };
+}
+
+pub const Header = struct {
+    fin: bool,
+    opcode: Opcode,
+    key: ?[4]u8,
+    size: usize,
+    len: usize,
+};
+
+/// Checks lengths and masking without waiting for the payload.
+pub fn parseHeader(input: []const u8, peer: Peer, max_payload_bytes: usize) ParseError!?Header {
     if (input.len < 2) return null;
     const a = input[0];
     const b = input[1];
@@ -106,16 +127,7 @@ pub fn parse(input: []const u8, peer: Peer, max_payload_bytes: usize) ParseError
         key = .{ input[at], input[at + 1], input[at + 2], input[at + 3] };
         at += 4;
     }
-    const payload_len: usize = @intCast(len);
-    if (payload_len > input.len - at) return null;
-
-    return .{
-        .fin = fin,
-        .opcode = op,
-        .payload = input[at .. at + payload_len],
-        .mask_key = key,
-        .bytes_consumed = at + payload_len,
-    };
+    return .{ .fin = fin, .opcode = op, .key = key, .size = at, .len = @intCast(len) };
 }
 
 /// Computes encoded frame size; includes variable header and optional mask key.
@@ -134,7 +146,7 @@ pub fn encode(output: []u8, opcode: Opcode, fin: bool, payload: []const u8, mask
     if (opcode.isControl() and payload.len > 125) return error.ControlPayloadTooLong;
     const size = try encodedSize(payload.len, mask_key != null);
     if (output.len < size) return error.BufferTooSmall;
-    output[0] = @as(u8, @intFromEnum(opcode)) | (if (fin) @as(u8, 0x80) else @as(u8, 0));
+    output[0] = @as(u8, @backingInt(opcode)) | (if (fin) @as(u8, 0x80) else @as(u8, 0));
 
     const mask_flag: u8 = if (mask_key != null) 0x80 else 0;
     var at: usize = 2;
@@ -198,7 +210,7 @@ test "incomplete and malformed frames" {
 }
 
 test "126-byte payload extended size" {
-    const bytes = [_]u8{0xa5} ** 126;
+    const bytes: [126]u8 = @splat(0xa5);
     var wire: [256]u8 = undefined;
     const n = try encode(&wire, .binary, true, &bytes, null);
     const decoded = (try parse(wire[0..n], .server, 126)).?;

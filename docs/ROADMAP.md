@@ -1,16 +1,16 @@
 # Roadmap
 
-## Phase 0 (this commit)
+## Phase 0 (implemented)
 
 - Parse/encode frame wire format, masking, opcode and reserved bit validation.
 - Reject oversized frames early; tests with RFC vectors and malformed frames.
 - Zig Package Manager module and multiplatform CI setup.
 
-## Phase 1
+## Phase 1 (0.2.0-dev)
 
 - Bounded incremental reader, fragmented message reassembly, control frame interleaving.
 - UTF-8 validation and close code validation, closing state machine.
-- Fuzz tests and allocation failure tests.
+- Pending: fuzzing and broader interoperability tests. The codec takes no allocator.
 
 ## Phase 2
 
