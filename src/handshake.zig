@@ -49,17 +49,41 @@ fn protocols(list: Bytes) !void {
     }
 }
 
+fn protocolFields(fields: []const Bytes) !void {
+    var total: usize = 0;
+    for (fields, 0..) |list, i| {
+        try protocols(list);
+        var current = mem.splitScalar(u8, list, ',');
+        while (current.next()) |raw| {
+            const name = mem.trim(u8, raw, " \t");
+            total += 1;
+            if (total > 64) return error.BadProtocol;
+            for (fields[i + 1 ..]) |other| if (contains(other, name, false)) return error.BadProtocol;
+        }
+    }
+}
+
 pub const Request = struct {
     host: Bytes,
     path: Bytes,
     key: Bytes,
     offered: ?Bytes = null,
+    offered_fields: [16]Bytes = @splat(""),
+    offered_count: usize = 0,
     origin: ?Bytes = null,
 
     pub fn select(self: Request, supported: []const Bytes) ?Bytes {
-        const offers = self.offered orelse return null;
-        for (supported) |s| if (contains(offers, s, false)) return s;
+        if (self.offered_count != 0) {
+            for (supported) |s| for (self.offered_fields[0..self.offered_count]) |offers| if (contains(offers, s, false)) return s;
+        } else if (self.offered) |offers| {
+            for (supported) |s| if (contains(offers, s, false)) return s;
+        }
         return null;
+    }
+
+    fn hasOffer(self: Request, value: Bytes) bool {
+        if (self.offered_count != 0) for (self.offered_fields[0..self.offered_count]) |offers| if (contains(offers, value, false)) return true;
+        return contains(self.offered orelse "", value, false);
     }
 
     fn check(self: Request) !void {
@@ -68,7 +92,7 @@ pub const Request = struct {
         if (self.key.len != 24 or !mem.endsWith(u8, self.key, "==")) return error.BadKey;
         b64.Decoder.decode(&raw, self.key) catch return error.BadKey;
         if (!mem.eql(u8, &clientKey(raw), self.key)) return error.BadKey;
-        if (self.offered) |p| try protocols(p);
+        if (self.offered_count != 0) try protocolFields(self.offered_fields[0..self.offered_count]) else if (self.offered) |p| try protocols(p);
         if (self.origin) |o| if (!visible(o)) return error.BadOrigin;
     }
 
@@ -79,14 +103,14 @@ pub const Request = struct {
 
     pub fn response(self: Request, out: []u8, selected: ?Bytes) !Bytes {
         try self.check();
-        if (selected) |p| if (!token(p) or !contains(self.offered orelse "", p, false)) return error.BadProtocol;
+        if (selected) |p| if (!token(p) or !self.hasOffer(p)) return error.BadProtocol;
         return std.fmt.bufPrint(out, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {s}\r\n{s}{s}{s}\r\n", .{ acceptKey(self.key), if (selected != null) "Sec-WebSocket-Protocol: " else "", selected orelse "", if (selected != null) "\r\n" else "" });
     }
 
     pub fn verify(self: Request, bytes: Bytes) !?Bytes {
         const h = try parse(bytes, true);
         if (!mem.eql(u8, h.accept orelse return error.BadAccept, &acceptKey(self.key))) return error.BadAccept;
-        if (h.protocol) |p| if (!token(p) or !contains(self.offered orelse "", p, false)) return error.BadProtocol;
+        if (h.protocol) |p| if (!token(p) or !self.hasOffer(p)) return error.BadProtocol;
         return h.protocol;
     }
 };
@@ -99,6 +123,8 @@ const Headers = struct {
     accept: ?Bytes = null,
     version: ?Bytes = null,
     protocol: ?Bytes = null,
+    protocol_fields: [16]Bytes = undefined,
+    protocol_count: usize = 0,
     length: ?Bytes = null,
 };
 fn once(slot: *?Bytes, v: Bytes) !void {
@@ -130,7 +156,16 @@ fn parse(bytes: Bytes, response: bool) !Headers {
             connection = connection or contains(v, "upgrade", true);
         } else if (eq(name, "Upgrade")) {
             upgrade = upgrade or contains(v, "websocket", true);
-        } else if (eq(name, "Host")) try once(&h.host, v) else if (eq(name, "Origin")) try once(&h.origin, v) else if (eq(name, "Sec-WebSocket-Key")) try once(&h.key, v) else if (eq(name, "Sec-WebSocket-Accept")) try once(&h.accept, v) else if (eq(name, "Sec-WebSocket-Version")) try once(&h.version, v) else if (eq(name, "Sec-WebSocket-Protocol")) try once(&h.protocol, v) else if (eq(name, "Content-Length")) try once(&h.length, v) else if (eq(name, "Transfer-Encoding") or (response and eq(name, "Sec-WebSocket-Extensions"))) return error.UnsupportedHeader;
+        } else if (eq(name, "Host")) try once(&h.host, v) else if (eq(name, "Origin")) try once(&h.origin, v) else if (eq(name, "Sec-WebSocket-Key")) try once(&h.key, v) else if (eq(name, "Sec-WebSocket-Accept")) try once(&h.accept, v) else if (eq(name, "Sec-WebSocket-Version")) try once(&h.version, v) else if (eq(name, "Sec-WebSocket-Protocol")) {
+            if (response) {
+                try once(&h.protocol, v);
+            } else {
+                if (h.protocol_count == h.protocol_fields.len) return error.BadProtocol;
+                h.protocol = h.protocol orelse v;
+                h.protocol_fields[h.protocol_count] = v;
+                h.protocol_count += 1;
+            }
+        } else if (eq(name, "Content-Length")) try once(&h.length, v) else if (eq(name, "Transfer-Encoding") or (response and eq(name, "Sec-WebSocket-Extensions"))) return error.UnsupportedHeader;
     }
     if (!upgrade or !connection) return error.MissingUpgrade;
     if (h.length != null) return error.BadHeader;
@@ -142,7 +177,7 @@ fn parse(bytes: Bytes, response: bool) !Headers {
 pub fn parseRequest(bytes: Bytes) !Request {
     const h = try parse(bytes, false);
     if (!mem.eql(u8, h.version orelse "", "13")) return error.BadVersion;
-    const req = Request{ .path = h.path, .key = h.key orelse return error.BadKey, .host = h.host orelse return error.BadRequest, .offered = h.protocol, .origin = h.origin };
+    const req = Request{ .path = h.path, .key = h.key orelse return error.BadKey, .host = h.host orelse return error.BadRequest, .offered = h.protocol, .offered_fields = h.protocol_fields, .offered_count = h.protocol_count, .origin = h.origin };
     try req.check();
     return req;
 }
@@ -188,4 +223,14 @@ test "ignore extension offers but reject unexpected extension responses and ambi
     const response = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n";
     try t.expectError(error.UnsupportedHeader, req.verify(response ++ "Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n"));
     try t.expectError(error.BadHeader, req.verify(response ++ "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"));
+}
+
+test "accept repeated protocol offer fields and reject cross-field duplicates" {
+    const base = "GET / HTTP/1.1\r\nHost: example.org\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n";
+    const req = try parseRequest(base ++ "Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Protocol: superchat, v2\r\n\r\n");
+    try std.testing.expectEqualStrings("superchat", req.select(&.{ "superchat", "chat" }).?);
+    var out: [512]u8 = undefined;
+    const response = try req.response(&out, "superchat");
+    try std.testing.expectEqualStrings("superchat", (try req.verify(response)).?);
+    try std.testing.expectError(error.BadProtocol, parseRequest(base ++ "Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Protocol: superchat, chat\r\n\r\n"));
 }

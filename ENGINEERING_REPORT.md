@@ -9,6 +9,9 @@ when instantiated with a narrow stream error set. Both root causes were fixed.
 The blocking session adapter also gained explicit bounds checks for invalid
 stream read counts, with a regression test.
 
+Handshake parsing now accepts repeated `Sec-WebSocket-Protocol` offer fields,
+validates their combined token budget and rejects cross-field duplicates.
+
 Native builds/tests, deterministic decoder streams, readiness tests,
 cross-compilation and the masking benchmark pass on the available Windows host.
 Coverage-guided fuzzing is blocked by the Windows Zig backend and is configured
@@ -41,6 +44,8 @@ lifecycle and liveness primitives without owning sockets or allocators.
   the supplied destination and could slice out of bounds.
 - P2: formatting was not enforced in CI.
 - P2: the roadmap still described nonblocking queues as unimplemented.
+- P2: repeated protocol offer fields were rejected despite being valid HTTP
+  header representation.
 
 ## 5. Root causes
 
@@ -55,6 +60,7 @@ into a library error. Documentation lagged behind the merged readiness work.
 - Replaced unreachable error switches with explicit WouldBlock checks.
 - Added InvalidRead checks in HTTP-header and frame-data reads.
 - Added a regression test for oversized stream read counts.
+- Added bounded repeated protocol-field parsing and cross-field duplicate checks.
 - Formatted all build.zig and src files with Zig 0.17.1.
 - Added format, optimization, Linux fuzz and benchmark jobs to CI.
 - Updated the roadmap and this report.

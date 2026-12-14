@@ -10,8 +10,9 @@ mask keys. The optional loopback example uses POSIX and OpenSSL.
 
 - `ws.handshake` builds and verifies HTTP upgrades. Pass exactly one complete
   header ending in CRLF CRLF to `parseRequest` or `Request.verify`. The limit
-  is 16 KiB. Requests accept a single comma-separated protocol field (up to
-  64 distinct tokens). Protocol names are case-sensitive. No extensions.
+  is 16 KiB. Requests accept one or more comma-separated protocol fields (up to
+  16 fields and 64 distinct tokens). Protocol names are case-sensitive. No
+  extensions.
 - `ws.Connection` decodes chunks after upgrade and encodes complete messages.
 - `ws.Session(Stream)` wraps a blocking stream with `read([]u8) !usize`,
   `writeAll([]const u8) !void` and `random([]u8) !void`. Random bytes must
