@@ -36,3 +36,7 @@ test { _ = @import("nonblocking.zig"); }
 
 pub const Vectored = @import("vectored.zig").Vectored;
 test { _ = @import("vectored.zig"); }
+
+pub const Pool = @import("pool.zig").Pool;
+pub const Pump = @import("transport.zig").Pump;
+test { _ = @import("pool.zig"); _ = @import("transport.zig"); }
