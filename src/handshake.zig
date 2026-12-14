@@ -73,6 +73,7 @@ pub const Request = struct {
     origin: ?Bytes = null,
 
     pub fn select(self: Request, supported: []const Bytes) ?Bytes {
+        if (self.offered_count > self.offered_fields.len) return null;
         if (self.offered_count != 0) {
             for (supported) |s| for (self.offered_fields[0..self.offered_count]) |offers| if (contains(offers, s, false)) return s;
         } else if (self.offered) |offers| {
@@ -92,13 +93,26 @@ pub const Request = struct {
         if (self.key.len != 24 or !mem.endsWith(u8, self.key, "==")) return error.BadKey;
         b64.Decoder.decode(&raw, self.key) catch return error.BadKey;
         if (!mem.eql(u8, &clientKey(raw), self.key)) return error.BadKey;
-        if (self.offered_count != 0) try protocolFields(self.offered_fields[0..self.offered_count]) else if (self.offered) |p| try protocols(p);
+        if (self.offered_count > self.offered_fields.len) return error.BadProtocol;
+        if (self.offered_count != 0) {
+            if (self.offered) |first| if (!mem.eql(u8, first, self.offered_fields[0])) return error.BadProtocol;
+            try protocolFields(self.offered_fields[0..self.offered_count]);
+        } else if (self.offered) |p| try protocols(p);
         if (self.origin) |o| if (!visible(o)) return error.BadOrigin;
     }
 
     pub fn encode(self: Request, out: []u8) !Bytes {
         try self.check();
-        return std.fmt.bufPrint(out, "GET {s} HTTP/1.1\r\nHost: {s}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {s}\r\n{s}{s}{s}{s}{s}{s}\r\n", .{ self.path, self.host, self.key, if (self.offered != null) "Sec-WebSocket-Protocol: " else "", self.offered orelse "", if (self.offered != null) "\r\n" else "", if (self.origin != null) "Origin: " else "", self.origin orelse "", if (self.origin != null) "\r\n" else "" });
+        var remaining = out;
+        try appendFmt(&remaining, "GET {s} HTTP/1.1\r\nHost: {s}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {s}\r\n", .{ self.path, self.host, self.key });
+        if (self.offered_count != 0) {
+            for (self.offered_fields[0..self.offered_count]) |offers| try appendFmt(&remaining, "Sec-WebSocket-Protocol: {s}\r\n", .{offers});
+        } else if (self.offered) |offers| {
+            try appendFmt(&remaining, "Sec-WebSocket-Protocol: {s}\r\n", .{offers});
+        }
+        if (self.origin) |origin| try appendFmt(&remaining, "Origin: {s}\r\n", .{origin});
+        try appendFmt(&remaining, "\r\n", .{});
+        return out[0 .. out.len - remaining.len];
     }
 
     pub fn response(self: Request, out: []u8, selected: ?Bytes) !Bytes {
@@ -130,6 +144,11 @@ const Headers = struct {
 fn once(slot: *?Bytes, v: Bytes) !void {
     if (slot.* != null) return error.DuplicateHeader;
     slot.* = v;
+}
+
+fn appendFmt(out: *[]u8, comptime format: []const u8, args: anytype) !void {
+    const written = try std.fmt.bufPrint(out.*, format, args);
+    out.* = out.*[written.len..];
 }
 fn parse(bytes: Bytes, response: bool) !Headers {
     if (bytes.len > max_header) return error.HeaderTooLarge;
@@ -232,5 +251,16 @@ test "accept repeated protocol offer fields and reject cross-field duplicates" {
     var out: [512]u8 = undefined;
     const response = try req.response(&out, "superchat");
     try std.testing.expectEqualStrings("superchat", (try req.verify(response)).?);
+    var encoded: [512]u8 = undefined;
+    const encoded_request = try req.encode(&encoded);
+    const round_trip = try parseRequest(encoded_request);
+    try std.testing.expectEqualStrings("v2", round_trip.select(&.{"v2"}).?);
     try std.testing.expectError(error.BadProtocol, parseRequest(base ++ "Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Protocol: superchat, chat\r\n\r\n"));
+    var conflicting = req;
+    conflicting.offered = "bogus";
+    try std.testing.expectError(error.BadProtocol, conflicting.encode(&encoded));
+    conflicting = req;
+    conflicting.offered_count = conflicting.offered_fields.len + 1;
+    try std.testing.expectEqual(@as(?[]const u8, null), conflicting.select(&.{"chat"}));
+    try std.testing.expectError(error.BadProtocol, conflicting.encode(&encoded));
 }
