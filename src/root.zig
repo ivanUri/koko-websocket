@@ -33,3 +33,6 @@ test {
 
 pub const Nonblocking = @import("nonblocking.zig").Nonblocking;
 test { _ = @import("nonblocking.zig"); }
+
+pub const Vectored = @import("vectored.zig").Vectored;
+test { _ = @import("vectored.zig"); }
