@@ -122,8 +122,9 @@ pub const Connection = struct {
             if (h.opcode.isControl()) {
                 const payload = dest[0..h.len];
                 if (h.opcode == .close) {
-                    // Accept 1010 from either peer for interoperability. Never originate it as a server.
-                    try validateClose(payload, null);
+                    // 1010 is a client-only status code. The peer field is the
+                    // sender of the received frame, so reject it from a server.
+                    try validateClose(payload, self.peer);
                     self.state = if (self.state == .close_sent) .closed else .close_received;
                     self.kind = null;
                     self.length = 0;
@@ -259,15 +260,17 @@ test "reject invalid UTF-8 before message or frame completion" {
     try reject("\x01\x02\xf0\x80", error.InvalidUtf8);
 }
 
-test "tolerate inbound 1010 without originating it as server" {
-    var client = Connection.init(.server, &.{});
+test "1010 is accepted from a client and rejected from a server" {
     var server = Connection.init(.client, &.{});
+    var client = Connection.init(.server, &.{});
     var buf: [16]u8 = undefined;
-    var wire: []const u8 = "\x88\x02\x03\xf2";
-    const close = (try client.read(&wire)).?;
+    var client_wire: []const u8 = "\x88\x82\x00\x00\x00\x00\x03\xf2";
+    const close = (try server.read(&client_wire)).?;
     try t.expectEqual(@as(u16, 1010), close.closeCode().?);
-    try t.expectError(error.InvalidCloseCode, server.write(&buf, .close, close.payload, null));
-    try t.expectEqual(6, (try client.reply(&buf, close, test_key)).?);
+    var server_wire: []const u8 = "\x88\x02\x03\xf2";
+    try t.expectError(error.InvalidCloseCode, client.read(&server_wire));
+    var server_writer = Connection.init(.client, &.{});
+    try t.expectError(error.InvalidCloseCode, server_writer.write(&buf, .close, close.payload, null));
 }
 
 test "empty final continuation rejects incomplete UTF-8" {

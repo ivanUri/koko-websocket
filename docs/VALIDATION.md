@@ -1,5 +1,14 @@
 # Validation of 0.5.0-dev
 
+## Current audit run (2026-12-15)
+
+After the protocol hardening batch, `zig test src/root.zig` passes 44/44 on
+Windows x86_64 with Zig 0.17.1. The new coverage includes reserved 64-bit frame
+lengths, partially overlapping masking windows, client-only close status 1010,
+nonblocking protocol-error close frames and connection-pool generation
+retirement. Cross-build, Linux coverage fuzzing and Autobahn were not rerun in
+this Windows-only audit; see `docs/FINAL_COMPLETION_REPORT.md`.
+
 Linux x86-64, Zig 0.17.1. Run commands from the checkout root.
 
 ## Tests and fuzzing

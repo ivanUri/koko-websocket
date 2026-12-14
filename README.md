@@ -31,8 +31,8 @@ Request fields and selected protocol borrow rx. Copy before the next receive.
 
 Both roles use `try session.send(.text, "hello")` and `try session.receive()`.
 Session replies to ping/close automatically. Stop on close. Serialize operations.
-A remote 1010 is tolerated and acknowledged with an empty close. Server writes
-cannot originate 1010. See [working example](examples/echo.zig).
+Status 1010 is accepted only when sent by a client; server writes and inbound
+server frames using 1010 are rejected. See [working example](examples/echo.zig).
 
 ## TCP and TLS loopback
 

@@ -38,10 +38,16 @@ pub fn Pool(comptime T: type) type {
             const value = (self.get(h) orelse return error.StaleHandle).*;
             const s = &self.slots[h.index];
             s.occupied = false;
-            s.generation +%= 1;
-            s.next = self.free;
-            self.free = h.index;
             self.count -= 1;
+            // Never recycle a slot after its generation space is exhausted:
+            // wrapping would make an ancient handle valid again.
+            if (s.generation == std.math.maxInt(u64)) {
+                s.next = null;
+            } else {
+                s.generation += 1;
+                s.next = self.free;
+                self.free = h.index;
+            }
             return value;
         }
     };
@@ -58,4 +64,14 @@ test "bounded pool rejects stale handles after reuse" {
     const b = try p.insert(10);
     try std.testing.expect(p.get(a) == null);
     try std.testing.expectEqual(@as(u32, 10), p.get(b).?.*);
+}
+
+test "pool retires a slot instead of wrapping its generation" {
+    const P = Pool(u8);
+    var slots: [1]P.Slot = undefined;
+    var p = P.init(&slots);
+    slots[0].generation = std.math.maxInt(u64);
+    const h = try p.insert(1);
+    _ = try p.remove(h);
+    try std.testing.expectError(error.PoolFull, p.insert(2));
 }

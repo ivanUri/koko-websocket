@@ -7,4 +7,15 @@ pub fn build(b: *std.Build) void {
     const run_tests = b.addRunArtifact(tests);
     const step = b.step("test", "Run WebSocket protocol and session tests");
     step.dependOn(&run_tests.step);
+
+    const bench_module = b.createModule(.{
+        .root_source_file = b.path("tools/bench.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+    });
+    bench_module.addImport("websocket", module);
+    const bench = b.addExecutable(.{ .name = "bench", .root_module = bench_module });
+    const run_bench = b.addRunArtifact(bench);
+    const bench_step = b.step("bench", "Run the ReleaseFast masking microbenchmark");
+    bench_step.dependOn(&run_bench.step);
 }

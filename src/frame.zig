@@ -34,6 +34,7 @@ pub const EncodeError = error{
     FragmentedControlFrame,
     ControlPayloadTooLong,
     PayloadTooLarge,
+    InvalidLength,
 };
 
 pub const Frame = struct {
@@ -143,6 +144,9 @@ pub fn encodedSize(payload_len: usize, masked: bool) EncodeError!usize {
 pub fn encodeHeader(output: []u8, opcode: Opcode, fin: bool, payload_len: usize, mask_key: ?[4]u8) EncodeError!usize {
     if (opcode.isControl() and !fin) return error.FragmentedControlFrame;
     if (opcode.isControl() and payload_len > 125) return error.ControlPayloadTooLong;
+    // RFC 6455 reserves the most-significant bit of the 64-bit extended
+    // length. Reject values that cannot be represented on the wire.
+    if (@as(u64, @intCast(payload_len)) > 0x7fff_ffff_ffff_ffff) return error.InvalidLength;
     const size = try encodedSize(payload_len, mask_key != null);
     if (output.len < size - payload_len) return error.BufferTooSmall;
     output[0] = @as(u8, @backingInt(opcode)) | (if (fin) @as(u8, 0x80) else @as(u8, 0));
@@ -214,6 +218,11 @@ test "incomplete and malformed frames" {
     try std.testing.expectError(error.ControlPayloadTooLong, parse("\x89\x7e\x00\x7e", .server, 1024));
 }
 
+test "encoder rejects a 64-bit length with the reserved high bit" {
+    var header: [14]u8 = undefined;
+    try std.testing.expectError(error.InvalidLength, encodeHeader(&header, .binary, true, 0x8000_0000_0000_0000, null));
+}
+
 test "126-byte payload extended size" {
     const bytes: [126]u8 = @splat(0xa5);
     var wire: [256]u8 = undefined;
@@ -225,6 +234,23 @@ test "126-byte payload extended size" {
 /// Equal-length buffers may be identical or disjoint. Offset is within the frame.
 pub fn mask(dst: []u8, src: []const u8, key: [4]u8, offset: usize) void {
     std.debug.assert(dst.len == src.len);
+    if (dst.len == 0) return;
+    // Preserve source bytes for partially overlapping windows. The fast path
+    // below remains available for disjoint buffers and in-place unmasking.
+    const dst_addr = @intFromPtr(dst.ptr);
+    const src_addr = @intFromPtr(src.ptr);
+    if (dst_addr > src_addr and dst_addr - src_addr < src.len) {
+        var backwards = src.len;
+        while (backwards != 0) {
+            backwards -= 1;
+            dst[backwards] = src[backwards] ^ key[(offset +% backwards) & 3];
+        }
+        return;
+    }
+    if (src_addr > dst_addr and src_addr - dst_addr < dst.len) {
+        for (src, 0..) |byte, i| dst[i] = byte ^ key[(offset +% i) & 3];
+        return;
+    }
     var i: usize = 0;
     if (src.len >= 16) {
         var pattern: [16]u8 = undefined;
@@ -249,4 +275,18 @@ test "mask matches scalar for all phases, tails and in-place unmask" {
         mask(out[1..][0..n], out[1..][0..n], key, phase);
         try std.testing.expectEqualSlices(u8, data[0..n], out[1..][0..n]);
     };
+}
+
+test "mask preserves partially overlapping source and destination" {
+    const key = [4]u8{ 1, 17, 78, 254 };
+    var data: [32]u8 = undefined;
+    for (&data, 0..) |*byte, i| byte.* = @intCast(i);
+    var expected: [8]u8 = undefined;
+    for (0..expected.len) |i| expected[i] = data[i] ^ key[i & 3];
+    mask(data[4..12], data[0..8], key, 0);
+    try std.testing.expectEqualSlices(u8, &expected, data[4..12]);
+    for (&data, 0..) |*byte, i| byte.* = @intCast(i);
+    for (0..expected.len) |i| expected[i] = data[4 + i] ^ key[i & 3];
+    mask(data[0..8], data[4..12], key, 0);
+    try std.testing.expectEqualSlices(u8, &expected, data[0..8]);
 }
