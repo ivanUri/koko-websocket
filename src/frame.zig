@@ -46,9 +46,8 @@ pub const Frame = struct {
 
     pub fn copyPayload(self: Frame, out: []u8) EncodeError![]u8 {
         if (out.len < self.payload.len) return error.BufferTooSmall;
-        for (self.payload, 0..) |byte, i| {
-            out[i] = if (self.mask_key) |key| byte ^ key[i & 3] else byte;
-        }
+        const dst = out[0..self.payload.len];
+        if (self.mask_key) |key| mask(dst, self.payload, key, 0) else @memmove(dst, self.payload);
         return out[0..self.payload.len];
     }
 };
@@ -172,9 +171,8 @@ pub fn encode(output: []u8, opcode: Opcode, fin: bool, payload: []const u8, mask
             at += 1;
         }
     }
-    for (payload, 0..) |byte, i| {
-        output[at + i] = if (mask_key) |key| byte ^ key[i & 3] else byte;
-    }
+    const dst = output[at..size];
+    if (mask_key) |key| mask(dst, payload, key, 0) else @memcpy(dst, payload);
     return size;
 }
 
@@ -215,4 +213,33 @@ test "126-byte payload extended size" {
     const n = try encode(&wire, .binary, true, &bytes, null);
     const decoded = (try parse(wire[0..n], .server, 126)).?;
     try std.testing.expectEqualSlices(u8, &bytes, decoded.payload);
+}
+
+/// Equal-length buffers may be identical or disjoint. Offset is within the frame.
+pub fn mask(dst: []u8, src: []const u8, key: [4]u8, offset: usize) void {
+    std.debug.assert(dst.len == src.len);
+    var i: usize = 0;
+    if (src.len >= 16) {
+        var pattern: [16]u8 = undefined;
+        inline for (0..16) |j| pattern[j] = key[(offset +% j) & 3];
+        const k: @Vector(16, u8) = pattern;
+        while (src.len - i >= 16) : (i += 16) {
+            const v: @Vector(16, u8) = src[i..][0..16].*;
+            dst[i..][0..16].* = v ^ k;
+        }
+    }
+    while (i < src.len) : (i += 1) dst[i] = src[i] ^ key[(offset +% i) & 3];
+}
+
+test "mask matches scalar for all phases, tails and in-place unmask" {
+    const key = [4]u8{ 1, 17, 78, 254 };
+    var data: [131]u8 = undefined;
+    for (&data, 0..) |*b, i| b.* = @intCast(i);
+    var out: [131]u8 = undefined;
+    for (0..4) |phase| for (0..131) |n| {
+        mask(out[1..][0..n], data[0..n], key, phase);
+        for (0..n) |i| try std.testing.expectEqual(data[i] ^ key[(phase + i) & 3], out[1 + i]);
+        mask(out[1..][0..n], out[1..][0..n], key, phase);
+        try std.testing.expectEqualSlices(u8, data[0..n], out[1..][0..n]);
+    };
 }

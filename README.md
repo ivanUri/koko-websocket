@@ -1,10 +1,52 @@
 # koko-websocket
 
-Transport-independent RFC 6455 frame and message codec written in Zig.
+**0.5.0-dev · Zig 0.17.1 · MIT.** HTTP/1.1 Upgrade, RFC 6455 framing and
+blocking client/server sessions. The Zig module needs no external dependencies
+or allocator. The optional loopback example uses POSIX and OpenSSL.
 
-**Experimental, 0.2.0-dev.** Start after HTTP Upgrade. The caller owns transport,
-TLS, timeouts, write queues and mask key generation. No heap allocation in the
-codec. Autobahn conformance and performance have not been established.
+## Choose an API
+
+- `ws.handshake` builds and verifies HTTP upgrades. Pass exactly one complete
+  header ending in CRLF CRLF to `parseRequest` or `Request.verify`. The limit
+  is 16 KiB. Requests accept a single comma-separated protocol field (up to
+  64 distinct tokens). Protocol names are case-sensitive. No extensions.
+- `ws.Connection` decodes chunks after upgrade and encodes complete messages.
+- `ws.Session(Stream)` wraps a blocking stream with `read([]u8) !usize`,
+  `writeAll([]const u8) !void` and `random([]u8) !void`. Random bytes must
+  come from a cryptographic RNG. Pass a stream pointer and disjoint buffers
+  to `init(stream, peer, message, rx, tx)`. Use 16 KiB for rx and at least
+  max(16 KiB, maximum outbound payload + 14) for tx. Keep buffers alive.
+  The stream may already be wrapped in TLS. The caller handles connecting,
+  certificate checks, deadlines, shutdown, and closing on errors.
+
+Client: use peer `.server`, call `try session.connect(host, path, "chat, v2")`
+and check the optional selected protocol before receiving. Server: use peer
+`.client`, call `const req = try session.request();`, apply host, path, origin
+and authentication policy, then `try session.accept(req, req.select(&.{"v2"}));`.
+For custom HTTP headers, handle HTTP separately with the low-level APIs.
+Request fields and selected protocol borrow rx. Copy before the next receive.
+
+Both roles use `try session.send(.text, "hello")` and `try session.receive()`.
+Session replies to ping/close automatically. Stop on close. Serialize operations.
+A remote 1010 is tolerated and acknowledged with an empty close. Server writes
+cannot originate 1010. See [working example](examples/echo.zig).
+
+## TCP and TLS loopback
+
+On Linux with Zig, a C compiler, OpenSSL headers and CLI, run:
+
+```sh
+tools/build-echo.sh
+tools/loopback.sh
+```
+
+The example binds 127.0.0.1 and handles one peer at a time (32 MiB message limit).
+Run `zig-out/bin/echo server 9001` and `zig-out/bin/echo client 9001` in separate
+terminals. For WSS append the certificate chain and private key paths to the
+server command and a trusted CA file to the client command. The example client
+verifies localhost and requests the echo subprotocol.
+
+See [validation and benchmarks](docs/VALIDATION.md) and [roadmap](docs/ROADMAP.md).
 
 ## Receiving messages as a server
 
@@ -33,7 +75,7 @@ Here `chunk`, `transport` and `handleMessage` belong to your application.
 Use disjoint input, output and storage. Copy borrowed events before the next
 read if retaining them. A null event means the chunk was consumed. The storage
 size limits the whole reassembled message, including unfragmented data.
-Control frames have separate storage. Text is validated at message completion.
+Control frames have separate storage. Text is validated incrementally.
 Close payloads include the two-byte code when present, accessible via
 `event.closeCode()`. A read error is terminal. Abort the transport on failure.
 

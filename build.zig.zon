@@ -1,6 +1,6 @@
 .{
     .name = .koko_websocket,
-    .version = "0.2.0-dev",
+    .version = "0.5.0-dev",
     .fingerprint = 0x4de921429c950248,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{},

@@ -12,3 +12,14 @@ pub const Event = @import("connection.zig").Event;
 test {
     _ = @import("connection.zig");
 }
+pub const handshake = @import("handshake.zig");
+test {
+    _ = handshake;
+}
+pub const Session = @import("session.zig").Session;
+test {
+    _ = @import("session.zig");
+}
+test {
+    _ = @import("fuzz.zig");
+}

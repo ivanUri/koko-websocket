@@ -12,7 +12,7 @@ pub const Event = struct {
     }
 };
 
-fn validateClose(payload: []const u8, sender: frame.Peer) !void {
+fn validateClose(payload: []const u8, sender: ?frame.Peer) !void {
     if (payload.len == 0) return;
     const event = Event{ .opcode = .close, .payload = payload };
     const code = event.closeCode() orelse return error.InvalidCloseLength;
@@ -24,8 +24,48 @@ fn validateClose(payload: []const u8, sender: frame.Peer) !void {
     if (!std.unicode.utf8ValidateSlice(payload[2..])) return error.InvalidUtf8;
 }
 
+// Carry only the remaining continuation count and the allowed next-byte range.
+const Utf8 = struct {
+    left: u2 = 0,
+    low: u8 = 0x80,
+    high: u8 = 0xbf,
+
+    fn feed(self: *Utf8, bytes: []const u8, final: bool) !void {
+        if (self.left == 0 and final) {
+            if (!std.unicode.utf8ValidateSlice(bytes)) return error.InvalidUtf8;
+            return;
+        }
+        for (bytes) |b| {
+            if (self.left != 0) {
+                if (b < self.low or b > self.high) return error.InvalidUtf8;
+                self.left -= 1;
+                self.low = 0x80;
+                self.high = 0xbf;
+                continue;
+            }
+            switch (b) {
+                0...0x7f => {},
+                0xc2...0xdf => self.left = 1,
+                0xe0...0xef => {
+                    self.left = 2;
+                    if (b == 0xe0) self.low = 0xa0;
+                    if (b == 0xed) self.high = 0x9f;
+                },
+                0xf0...0xf4 => {
+                    self.left = 3;
+                    if (b == 0xf0) self.low = 0x90;
+                    if (b == 0xf4) self.high = 0x8f;
+                },
+                else => return error.InvalidUtf8,
+            }
+        }
+        if (final and self.left != 0) return error.InvalidUtf8;
+    }
+};
+
 pub const Connection = struct {
     pub const State = enum { open, close_sent, close_received, closed, failed };
+    utf8: Utf8 = .{},
     peer: frame.Peer,
     storage: []u8,
     state: State = .open,
@@ -69,16 +109,19 @@ pub const Connection = struct {
             const n = @min(input.len, h.len - self.offset);
             const out = dest[self.offset..][0..n];
             if (h.key) |key| {
-                for (out, input.*[0..n], self.offset..) |*d, b, i| d.* = b ^ key[i & 3];
+                frame.mask(out, input.*[0..n], key, self.offset);
             } else @memcpy(out, input.*[0..n]);
             input.* = input.*[n..];
             self.offset += n;
+            if (!h.opcode.isControl() and self.kind == .text)
+                try self.utf8.feed(out, h.fin and self.offset == h.len);
             if (self.offset != h.len) return null;
             self.current = null;
             if (h.opcode.isControl()) {
                 const payload = dest[0..h.len];
                 if (h.opcode == .close) {
-                    try validateClose(payload, self.peer);
+                    // Accept 1010 from either peer for interoperability. Never originate it as a server.
+                    try validateClose(payload, null);
                     self.state = if (self.state == .close_sent) .closed else .close_received;
                     self.kind = null;
                     self.length = 0;
@@ -89,7 +132,7 @@ pub const Connection = struct {
             if (!h.fin) continue;
             const data = self.storage[0..self.length];
             const kind = self.kind.?;
-            if (kind == .text and !std.unicode.utf8ValidateSlice(data)) return error.InvalidUtf8;
+
             self.kind = null;
             self.length = 0;
             if (self.state == .open) return .{ .opcode = kind, .payload = data };
@@ -181,7 +224,7 @@ test "invalid sequences, aggregate limit and close errors" {
     try reject("\x01\x01\xc2\x80\x00", error.InvalidUtf8);
     try reject("\x88\x01a", error.InvalidCloseLength);
     try reject("\x88\x02\x03\xed", error.InvalidCloseCode);
-    try reject("\x88\x02\x03\xf2", error.InvalidCloseCode);
+
     try reject("\x88\x03\x03\xe8\xff", error.InvalidUtf8);
 }
 
@@ -204,4 +247,23 @@ test "two peers close once, failed write is retryable" {
     try t.expect(try a.reply(&out, ack, test_key) == null);
     try t.expectEqual(Connection.State.closed, a.state);
     try t.expectEqual(Connection.State.closed, b.state);
+}
+
+test "reject invalid UTF-8 before message or frame completion" {
+    try reject("\x01\x01\xf4\x80\x03\x90", error.InvalidUtf8);
+    try reject("\x81\x04\xf4\x90", error.InvalidUtf8);
+    try reject("\x01\x02\xed\xa0", error.InvalidUtf8);
+    try reject("\x01\x02\xe0\x80", error.InvalidUtf8);
+    try reject("\x01\x02\xf0\x80", error.InvalidUtf8);
+}
+
+test "tolerate inbound 1010 without originating it as server" {
+    var client = Connection.init(.server, &.{});
+    var server = Connection.init(.client, &.{});
+    var buf: [16]u8 = undefined;
+    var wire: []const u8 = "\x88\x02\x03\xf2";
+    const close = (try client.read(&wire)).?;
+    try t.expectEqual(@as(u16, 1010), close.closeCode().?);
+    try t.expectError(error.InvalidCloseCode, server.write(&buf, .close, close.payload, null));
+    try t.expectEqual(6, (try client.reply(&buf, close, test_key)).?);
 }

@@ -1,0 +1,13 @@
+FUZZING REPORT =======
+Step: run test
+Fuzz test: "fuzz.test.fuzz masked roundtrip and bounded decoding" (3544e710db1b0e15)
+Runs: 0 -> 50528
+Unique runs: 0 -> 466
+Coverage: 0/11628 -> 239/11628 (2.06%)
+------------------------------
+Values are accumulated across multiple runs when preserving the cache.
+==============================
+Build Summary: 3/3 steps succeeded; 21/21 tests passed
+test success
++- run test 21 pass (21 total) 649ms MaxRSS:5M
+   +- compile test debug native success 5s MaxRSS:384M

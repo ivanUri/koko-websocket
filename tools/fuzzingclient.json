@@ -1,0 +1,7 @@
+{
+  "outdir": "zig-out/autobahn",
+  "servers": [{"agent": "koko", "url": "ws://127.0.0.1:17903"}],
+  "cases": ["1.*","2.*","3.*","4.*","5.*","6.*","7.*","9.*","10.*"],
+  "exclude-cases": [],
+  "exclude-agent-cases": {}
+}
