@@ -12,3 +12,20 @@ Before 1.0:
 - Integrate with Koko Core separately and run CDP and WPT regressions.
 - Review API stability and release packaging. Compression is outside the
   current unextended RFC 6455 profile.
+
+## Hardening work (December 2026)
+
+The `fix/protocol-hardening-20261214` branch adds regression tests for
+zero-length terminal continuation frames following incomplete UTF-8 sequences,
+prevents a second server-side upgrade request from consuming application data,
+and rejects ambiguous HTTP Upgrade body/response metadata.
+
+Unnegotiated extension **offers** in client requests remain allowed so common
+browser handshakes work. An extension in an upgrade **response** is rejected
+because the current library cannot decode it.
+
+Remaining work: a nonblocking transport with explicit bounded write queues,
+per-connection read/write deadlines, independent cross-platform echo servers,
+real concurrent-load benchmarks, and a documented optional compression strategy.
+Avoid claiming completion of these features until verified by CI and
+interoperability tests.
