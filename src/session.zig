@@ -27,6 +27,7 @@ pub fn Session(comptime Stream: type) type {
             while (n < buf.len) {
                 const got = try self.stream.read(buf[n..]);
                 if (got == 0) return error.EndOfStream;
+                if (got > buf.len - n) return error.InvalidRead;
                 const start = n -| 3;
                 n += got;
                 if (std.mem.findPos(u8, buf[0..n], start, "\r\n\r\n")) |i| {
@@ -85,6 +86,7 @@ pub fn Session(comptime Stream: type) type {
                 if (self.pending.len == 0) {
                     const n = try self.stream.read(self.rx);
                     if (n == 0) return error.AbnormalClosure;
+                    if (n > self.rx.len) return error.InvalidRead;
                     self.pending = self.rx[0..n];
                 }
                 const sent = self.conn.state == .close_sent;
@@ -132,7 +134,6 @@ test "upgrade and first frame share a single read" {
     try std.testing.expectEqualStrings("Z", (try s.receive()).payload);
 }
 
-
 test "server upgrade may only be requested once" {
     const Mock = struct {
         input: Bytes,
@@ -143,7 +144,9 @@ test "server upgrade may only be requested once" {
             return n;
         }
         pub fn writeAll(_: *@This(), _: Bytes) !void {}
-        pub fn random(_: *@This(), dst: []u8) !void { @memset(dst, 0); }
+        pub fn random(_: *@This(), dst: []u8) !void {
+            @memset(dst, 0);
+        }
     };
     var mock = Mock{ .input = "GET / HTTP/1.1\r\nHost: example.org\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n" };
     var data: [16]u8 = undefined;
@@ -155,4 +158,18 @@ test "server upgrade may only be requested once" {
     try session.accept(request, null);
     try std.testing.expectError(error.InvalidState, session.request());
     try std.testing.expectError(error.InvalidState, session.accept(request, null));
+}
+
+test "rejects stream reads larger than the supplied buffer" {
+    const Bad = struct {
+        pub fn read(_: *@This(), dst: Bytes) !usize {
+            return dst.len + 1;
+        }
+    };
+    var bad: Bad = .{};
+    var data: [16]u8 = undefined;
+    var rx: [128]u8 = undefined;
+    var tx: [128]u8 = undefined;
+    var session = Session(*Bad).init(&bad, .client, &data, &rx, &tx);
+    try std.testing.expectError(error.InvalidRead, session.request());
 }

@@ -179,7 +179,6 @@ test "reject malformed upgrade, extensions, body and ambiguous headers" {
     try t.expectError(error.BadProtocol, req.verify(response ++ "Sec-WebSocket-Protocol: bogus\r\n\r\n"));
 }
 
-
 test "ignore extension offers but reject unexpected extension responses and ambiguous bodies" {
     const t = std.testing;
     const base = "GET / HTTP/1.1\r\nHost: example.org\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n";

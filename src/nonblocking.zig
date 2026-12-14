@@ -26,8 +26,8 @@ pub const Nonblocking = struct {
         const n = try frame.encodedSize(payload.len, key != null);
         const capacity = if (op.isControl()) self.queue.available() else self.queue.available() -| reserve;
         if (n > capacity) return error.Backpressure;
-        const written = try self.conn.write(self.scratch, op, payload, key);
-        try self.queue.enqueue(self.scratch[0..written]);
+        const encoded_len = try self.conn.write(self.scratch, op, payload, key);
+        try self.queue.enqueue(self.scratch[0..encoded_len]);
         if (op == .close) self.close_started = now;
     }
 

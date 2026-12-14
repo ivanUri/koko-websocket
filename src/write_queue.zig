@@ -25,10 +25,11 @@ pub const WriteQueue = struct {
         if (bytes.len == 0) return;
         const tail = if (self.len >= self.storage.len - self.head)
             self.len - (self.storage.len - self.head)
-        else self.head + self.len;
+        else
+            self.head + self.len;
         const first = @min(bytes.len, self.storage.len - tail);
         @memcpy(self.storage[tail..][0..first], bytes[0..first]);
-        @memcpy(self.storage[0..bytes.len - first], bytes[first..]);
+        @memcpy(self.storage[0 .. bytes.len - first], bytes[first..]);
         self.len += bytes.len;
     }
 
@@ -40,7 +41,7 @@ pub const WriteQueue = struct {
     /// Both readable ring segments, in wire order.
     pub fn segments(self: *const WriteQueue) [2][]const u8 {
         const first = self.peek();
-        return .{ first, self.storage[0..self.len - first.len] };
+        return .{ first, self.storage[0 .. self.len - first.len] };
     }
 
     pub fn consume(self: *WriteQueue, n: usize) !void {

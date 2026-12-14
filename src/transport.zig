@@ -28,9 +28,9 @@ pub const Pump = struct {
     /// Stream.read returns error.WouldBlock or zero on EOF.
     pub fn readReady(self: *Pump, stream: anytype) !void {
         if (!self.wantsRead()) return;
-        const n = stream.read(self.input) catch |err| switch (err) {
-            error.WouldBlock => return,
-            else => return err,
+        const n = stream.read(self.input) catch |err| {
+            if (err == error.WouldBlock) return;
+            return err;
         };
         if (n > self.input.len) return error.InvalidConsumption;
         self.begin = 0;
@@ -49,9 +49,9 @@ pub const Pump = struct {
     /// Stream.writev returns actual bytes accepted or error.WouldBlock.
     pub fn writeReady(self: *Pump, stream: anytype) !void {
         if (!self.wantsWrite()) return;
-        const n = stream.writev(self.driver.queue.segments()) catch |err| switch (err) {
-            error.WouldBlock => return,
-            else => return err,
+        const n = stream.writev(self.driver.queue.segments()) catch |err| {
+            if (err == error.WouldBlock) return;
+            return err;
         };
         if (n == 0) return error.WriteZero;
         try self.driver.written(n);
@@ -84,9 +84,9 @@ test "readiness pump preserves partial writes" {
     var fake: Fake = .{};
     try p.readReady(&fake);
     try std.testing.expect(!p.wantsRead());
-    const event = (try p.next(.{1,2,3,4}, 0)).?;
+    const event = (try p.next(.{ 1, 2, 3, 4 }, 0)).?;
     try std.testing.expectEqualStrings("x", event.payload);
-    try p.driver.send(.binary, "x", .{1,2,3,4}, 0);
+    try p.driver.send(.binary, "x", .{ 1, 2, 3, 4 }, 0);
     try p.writeReady(&fake);
     try std.testing.expectEqual(@as(usize, 6), p.driver.queue.pending());
 }

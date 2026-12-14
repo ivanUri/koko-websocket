@@ -270,7 +270,6 @@ test "tolerate inbound 1010 without originating it as server" {
     try t.expectEqual(6, (try client.reply(&buf, close, test_key)).?);
 }
 
-
 test "empty final continuation rejects incomplete UTF-8" {
     try reject("\x01\x01\xc2\x80\x00", error.InvalidUtf8);
 }

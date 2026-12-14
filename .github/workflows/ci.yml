@@ -17,5 +17,28 @@ jobs:
         with:
           version: 0.17.1
       - run: zig version
+      - run: zig fmt --check build.zig src
       - run: zig build test
+      - run: zig build test -Doptimize=ReleaseSafe
       - run: zig build test -Doptimize=ReleaseFast
+      - run: zig build test -Doptimize=ReleaseSmall
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - run: zig build test -Dllvm=true --fuzz=50K -j2
+
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - run: mkdir -p zig-out/bin
+      - run: zig build-exe -O ReleaseFast --dep websocket -Mroot=tools/bench.zig -Mwebsocket=src/root.zig -femit-bin=zig-out/bin/bench
+      - run: zig-out/bin/bench 2>&1
