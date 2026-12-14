@@ -1,6 +1,8 @@
 # Final completion report
 
 Date: 2026-12-15 (Asia/Bangkok)
+Baseline commit: `f439f480ca7b2a6089385913831f908702b94dfa`.
+Final commit: `8edc6f6df1a244fab8354da6fa7992e93c4b2fe1`.
 
 ## Executive summary
 
