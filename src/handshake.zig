@@ -133,7 +133,7 @@ fn parse(bytes: Bytes, response: bool) !Headers {
         } else if (eq(name, "Host")) try once(&h.host, v) else if (eq(name, "Origin")) try once(&h.origin, v) else if (eq(name, "Sec-WebSocket-Key")) try once(&h.key, v) else if (eq(name, "Sec-WebSocket-Accept")) try once(&h.accept, v) else if (eq(name, "Sec-WebSocket-Version")) try once(&h.version, v) else if (eq(name, "Sec-WebSocket-Protocol")) try once(&h.protocol, v) else if (eq(name, "Content-Length")) try once(&h.length, v) else if (eq(name, "Transfer-Encoding") or (response and eq(name, "Sec-WebSocket-Extensions"))) return error.UnsupportedHeader;
     }
     if (!upgrade or !connection) return error.MissingUpgrade;
-    if (h.length != null) return error.UnsupportedHeader;
+    if (h.length != null) return error.BadHeader;
     if (response and (h.key != null or h.version != null or h.host != null)) return error.BadHeader;
     if (!response and h.accept != null) return error.BadHeader;
     return h;
@@ -184,7 +184,7 @@ test "ignore extension offers but reject unexpected extension responses and ambi
     const t = std.testing;
     const base = "GET / HTTP/1.1\r\nHost: example.org\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n";
     _ = try parseRequest(base ++ "Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n");
-    try t.expectError(error.UnsupportedHeader, parseRequest(base ++ "Content-Length: 0\r\n\r\n"));
+    try t.expectError(error.BadHeader, parseRequest(base ++ "Content-Length: 0\r\n\r\n"));
     const req = try parseRequest(base ++ "\r\n");
     const response = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n";
     try t.expectError(error.UnsupportedHeader, req.verify(response ++ "Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n"));
