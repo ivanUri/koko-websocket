@@ -1,0 +1,8 @@
+.{
+    .name = .koko_websocket,
+    .version = "0.1.0-dev",
+    .fingerprint = 0x3af7b57ad787be59,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{ "src/", "build.zig", "build.zig.zon", "README.md", "LICENSE", "NOTICE.md" },
+}
