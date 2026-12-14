@@ -110,3 +110,18 @@ The core has no socket, TLS, V8, Rust or Koko Core dependencies. See [roadmap](d
 ## Licensing
 
 The initial code is an independent implementation of RFC 6455 distributed under MIT. The original WebSocket files in koko-core have AGPL notices and have **not** been copied into this package. See [NOTICE](NOTICE.md).
+
+## Nonblocking integration (post-upgrade)
+
+Use `ws.Nonblocking.init(peer, message, output, scratch, close_timeout_ms)`
+after HTTP Upgrade. The driver owns no socket or allocator. Supply disjoint
+buffers; output and scratch must each hold at least 131 bytes. Scratch must
+also fit the largest outbound frame. Feed readable bytes to `receive`,
+queue messages with `send`, write `pending()` to the transport and acknowledge
+only the actual byte count with `written(n)`. On Backpressure stop reading
+or producing messages until output drains. Keep unread input for retry.
+Supply fresh cryptographically random client mask keys and monotonic times.
+Set `heartbeat` to a configured `ws.Heartbeat` and call `tick` from the event
+loop. Close the transport on terminal protocol or timeout errors; on normal
+close wait for `finished()`. Native socket polling, TLS and handshake I/O
+remain application responsibilities. No compression is negotiated.
