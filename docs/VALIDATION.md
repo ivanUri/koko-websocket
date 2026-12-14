@@ -2,12 +2,12 @@
 
 ## Current audit run (2026-12-15)
 
-After the protocol hardening batch, `zig test src/root.zig` passes 44/44 on
-Windows x86_64 with Zig 0.17.1. The new coverage includes reserved 64-bit frame
-lengths, partially overlapping masking windows, client-only close status 1010,
-nonblocking protocol-error close frames and connection-pool generation
-retirement. Cross-build, Linux coverage fuzzing and Autobahn were not rerun in
-this Windows-only audit; see `docs/FINAL_COMPLETION_REPORT.md`.
+After the runtime-correctness batch, `zig test src/root.zig` passes 48/48 on
+Windows x86_64 with Zig 0.17.1. The new coverage includes terminal close
+stability, EOF output draining, terminal write failure, and heartbeat timing
+after acknowledged ping writes. Cross-builds and native adapter compilation
+were rerun; Linux coverage fuzzing and Autobahn were not rerun in this
+Windows-only audit.
 
 Linux x86-64, Zig 0.17.1. Run commands from the checkout root.
 
@@ -21,7 +21,7 @@ tools/build-echo.sh
 tools/loopback.sh
 ~~~
 
-21 test entries, including 10,000 deterministic byte streams. The LLVM
+48 test entries, including 10,000 deterministic byte streams. The LLVM
 instrumented run completed 50,528 iterations without a reported failure
 ([log](fuzz.txt)). The fuzzer checks masked binary round trips and arbitrary
 decoder input. Its coverage is limited, particularly for valid HTTP messages.
@@ -53,18 +53,18 @@ under zig-out/autobahn and zig-out/autobahn-client.
 
 ## Masking microbenchmark
 
-Run tools/bench.sh to emit CSV. AMD EPYC 9V74, ReleaseFast, five timed
-batches per size and implementation, approximately 64 MiB per batch.
-The same disjoint buffers are reused. The key changes each iteration.
-Median decimal GB/s below, computed from [raw samples](bench.csv).
+Run `zig build bench` to emit CSV. The 2026-12-15 Windows x86_64 rerun used
+ReleaseFast, five timed batches per size and implementation, approximately
+64 MiB per batch. The same disjoint buffers are reused and the key changes
+each iteration. Median decimal GB/s below, computed from the command output.
 The reference is a byte loop compiled with the same optimizer.
 These figures measure cache-resident XOR copying, excluding network I/O,
 TLS, framing, entropy and allocation. Shared-host timing varies.
 
 | Payload bytes | Reference GB/s | Vector GB/s |
 |---:|---:|---:|
-| 16 | 1.41 | 3.47 |
-| 125 | 2.74 | 8.98 |
-| 1024 | 3.55 | 44.44 |
-| 16384 | 3.45 | 38.67 |
-| 65536 | 3.52 | 41.06 |
+| 16 | 2.43 | 5.23 |
+| 125 | 5.18 | 12.67 |
+| 1024 | 6.09 | 29.42 |
+| 16384 | 6.20 | 35.87 |
+| 65536 | 5.75 | 35.49 |

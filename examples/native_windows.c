@@ -4,6 +4,12 @@
 #include <stddef.h>
 #include <limits.h>
 
+int koko_win_startup(void) {
+    WSADATA data;
+    return WSAStartup(MAKEWORD(2, 2), &data);
+}
+int koko_win_cleanup(void) { return WSACleanup(); }
+
 int koko_win_nonblock(SOCKET s) {
     u_long enabled = 1;
     return ioctlsocket(s, FIONBIO, &enabled);
@@ -19,7 +25,7 @@ ptrdiff_t koko_win_writev(SOCKET s, const void *a, size_t an, const void *b, siz
     v[0].buf = (char *)a;
     v[0].len = an > INT_MAX ? INT_MAX : (ULONG)an;
     v[1].buf = (char *)b;
-    v[1].len = an > INT_MAX ? 0 : (bn > INT_MAX ? INT_MAX : (ULONG)bn);
+    v[1].len = bn > INT_MAX ? INT_MAX : (ULONG)bn;
     if (WSASend(s, v, 2, &sent, 0, NULL, NULL) == 0) return (ptrdiff_t)sent;
     return WSAGetLastError() == WSAEWOULDBLOCK ? -2 : -1;
 }

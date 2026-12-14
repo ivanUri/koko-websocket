@@ -24,7 +24,10 @@ Unnegotiated extension **offers** in client requests remain allowed so common
 browser handshakes work. An extension in an upgrade **response** is rejected
 because the current library cannot decode it.
 
-Remaining work: per-connection read/write deadlines, independent cross-platform
-echo servers, real concurrent-load benchmarks, and a documented optional
-compression strategy. Avoid claiming completion of these features until verified
-by CI and interoperability tests.
+The runtime correctness batch now defines terminal protocol, transport and
+heartbeat transitions in `docs/STATE_MACHINE.md`, preserves output across read
+EOF, and adds explicit write-stall handling. Remaining work: per-connection
+read/write deadlines beyond the close/heartbeat contracts, independent
+cross-platform echo servers, real concurrent-load benchmarks, current
+Autobahn reruns and a documented optional compression strategy. Avoid claiming
+completion of these features until verified by CI and interoperability tests.

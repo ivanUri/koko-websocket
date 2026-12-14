@@ -7,12 +7,23 @@ const Queue = @import("write_queue.zig").WriteQueue;
 const Heartbeat = @import("heartbeat.zig").Heartbeat;
 
 pub const Nonblocking = struct {
+    const PendingPing = struct {
+        nonce: [8]u8,
+        remaining: usize,
+        queued_at: u64,
+    };
+
     conn: codec.Connection,
     queue: Queue,
     scratch: []u8,
     heartbeat: ?Heartbeat = null,
+    /// A heartbeat ping is not peer-outstanding until all of its wire bytes
+    /// have been accepted by the transport. This prevents a slow socket from
+    /// being mistaken for an unresponsive peer.
+    pending_ping: ?PendingPing = null,
     close_started: ?u64 = null,
     close_timeout_ms: u64,
+    last_now: u64 = 0,
     const reserve = 131;
 
     fn protocolClose(err: anyerror) []const u8 {
@@ -43,24 +54,32 @@ pub const Nonblocking = struct {
     /// Fresh unpredictable key for every client frame; null for server frames.
     /// Data writes preserve capacity for one maximum-size automatic control reply.
     pub fn send(self: *Nonblocking, op: frame.Opcode, payload: []const u8, key: ?[4]u8, now: u64) !void {
+        self.last_now = now;
         const n = try frame.encodedSize(payload.len, key != null);
         const capacity = if (op.isControl()) self.queue.available() else self.queue.available() -| reserve;
         if (n > capacity) return error.Backpressure;
         const encoded_len = try self.conn.write(self.scratch, op, payload, key);
         try self.queue.enqueue(self.scratch[0..encoded_len]);
-        if (op == .close) self.close_started = now;
+        if (op == .close and self.close_started == null) self.close_started = now;
     }
 
     /// Stop reading when capacity for an automatic reply is unavailable.
     /// On Backpressure no input is consumed. Retry after draining output.
     /// Client callers supply a fresh key on each invocation.
     pub fn receive(self: *Nonblocking, input: *[]const u8, key: ?[4]u8, now: u64) !?codec.Event {
+        self.last_now = now;
         if ((self.conn.peer == .server) != (key != null)) return error.WrongMasking;
+        // A terminal driver is stable. In particular, do not turn a repeated
+        // receive-after-failure into another protocol close frame.
+        if (self.conn.state != .open and self.conn.state != .close_sent) return error.ConnectionClosed;
         if (self.queue.available() < reserve) return error.Backpressure;
         const state_before_read = self.conn.state;
         const event = self.conn.read(input) catch |err| {
-            self.close_started = now;
-            if (state_before_read != .close_sent) {
+            if (self.close_started == null) self.close_started = now;
+            // Connection.read marks protocol failures terminal. Only an open
+            // connection is entitled to emit the one error close; a failure
+            // after close_sent must not add a second close frame.
+            if (state_before_read == .open) {
                 const n = try frame.encode(self.scratch, .close, true, protocolClose(err), key);
                 try self.queue.enqueue(self.scratch[0..n]);
             }
@@ -80,25 +99,50 @@ pub const Nonblocking = struct {
     }
 
     pub fn written(self: *Nonblocking, n: usize) !void {
+        try self.writtenAt(n, self.last_now);
+    }
+
+    /// Acknowledge bytes accepted by the transport at a known monotonic time.
+    /// `written` remains available for adapters that do not have a timestamp
+    /// at the write callback; those adapters use the most recent driver time.
+    pub fn writtenAt(self: *Nonblocking, n: usize, now: u64) !void {
+        const ping_complete = if (self.pending_ping) |ping| n >= ping.remaining else false;
         try self.queue.consume(n);
+        self.last_now = now;
+        if (ping_complete) {
+            const ping = self.pending_ping.?;
+            self.pending_ping = null;
+            if (self.heartbeat) |*h| try h.markPing(now, ping.nonce);
+        } else if (self.pending_ping) |*ping| {
+            ping.remaining -= n;
+        }
     }
 
     /// Queue a heartbeat only when no previous output is waiting.
     /// Timeout includes time spent waiting for the queued ping to reach the wire.
     pub fn tick(self: *Nonblocking, now: u64, nonce: [8]u8, key: ?[4]u8) !void {
+        self.last_now = now;
         if (self.finished()) return;
         if (self.close_started) |started| {
             if (now -| started >= self.close_timeout_ms) return error.CloseTimeout;
         }
         if (self.conn.state != .open) return;
         if (self.heartbeat) |*h| {
+            if (self.pending_ping) |ping| {
+                if (now -| ping.queued_at >= self.close_timeout_ms) return error.WriteStallTimeout;
+                return;
+            }
             switch (h.poll(now)) {
                 .none => {},
                 .timeout => return error.HeartbeatTimeout,
                 .ping => {
                     if (self.queue.pending() != 0) return error.Backpressure;
                     try self.send(.ping, &nonce, key, now);
-                    try h.markPing(now, nonce);
+                    self.pending_ping = .{
+                        .nonce = nonce,
+                        .remaining = try frame.encodedSize(8, key != null),
+                        .queued_at = now,
+                    };
                 },
             }
         }
@@ -147,4 +191,33 @@ test "protocol errors queue a close frame before terminal shutdown" {
     try std.testing.expectEqualStrings("\x88\x02\x03\xef", s.pending());
     try s.written(4);
     try std.testing.expect(s.finished());
+}
+
+test "repeated receive after protocol failure is terminal and does not enqueue again" {
+    var message: [16]u8 = undefined;
+    var output: [256]u8 = undefined;
+    var scratch: [131]u8 = undefined;
+    var s = try Nonblocking.init(.client, &message, &output, &scratch, 100);
+    var input: []const u8 = "\x81\x81\x00\x00\x00\x00\xff";
+    try std.testing.expectError(error.InvalidUtf8, s.receive(&input, null, 10));
+    const close_len = s.queue.pending();
+    try std.testing.expectEqual(@as(?u64, 10), s.close_started);
+    try std.testing.expectError(error.ConnectionClosed, s.receive(&input, null, 99));
+    try std.testing.expectEqual(close_len, s.queue.pending());
+    try std.testing.expectEqual(@as(?u64, 10), s.close_started);
+}
+
+test "heartbeat timeout starts after the ping is written" {
+    var message: [16]u8 = undefined;
+    var output: [256]u8 = undefined;
+    var scratch: [131]u8 = undefined;
+    var s = try Nonblocking.init(.client, &message, &output, &scratch, 1_000);
+    s.heartbeat = try Heartbeat.init(0, 10, 5);
+    const nonce = [8]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    try s.tick(10, nonce, null);
+    try s.tick(100, nonce, null);
+    try std.testing.expectEqual(@as(usize, 10), s.queue.pending());
+    try s.writtenAt(10, 100);
+    try s.tick(104, nonce, null);
+    try std.testing.expectError(error.HeartbeatTimeout, s.tick(105, nonce, null));
 }

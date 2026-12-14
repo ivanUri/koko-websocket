@@ -141,6 +141,9 @@ stream implementing read and writev; normalize EAGAIN/WSAEWOULDBLOCK to
 error.WouldBlock. Drain buffered events with next before rearming reads,
 including after write progress; retain application events until accepted.
 Use level-triggered readiness or explicitly reschedule unfinished work.
-Call driver.tick on a monotonic timer. EOF without a close handshake is
-abnormal; inspect driver.finished separately. Native OS registration and
-HTTP upgrade remain external to Pump.
+Call driver.tick on a monotonic timer. Use `writtenAt(n, now)` when the event
+loop can timestamp accepted bytes; heartbeat timeout begins only after a ping
+has been fully written. EOF without a close handshake is abnormal, but a read
+EOF is still a half-close and does not discard pending output; inspect
+`finished()` separately. Native OS registration and HTTP upgrade remain
+external to Pump. See [the state machine](docs/STATE_MACHINE.md).

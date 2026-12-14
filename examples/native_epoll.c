@@ -13,6 +13,8 @@ int koko_epoll_set(int ep, int fd, uint64_t token, int read_on, int write_on, in
 }
 int koko_epoll_remove(int ep, int fd) { return epoll_ctl(ep, EPOLL_CTL_DEL, fd, 0); }
 int koko_epoll_wait(int ep, struct epoll_event *events, int cap, int timeout) {
-    return epoll_wait(ep, events, cap, timeout);
+    int n;
+    do { n = epoll_wait(ep, events, cap, timeout); } while (n < 0 && errno == EINTR);
+    return n;
 }
 #endif

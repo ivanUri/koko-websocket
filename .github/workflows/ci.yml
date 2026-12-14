@@ -23,6 +23,7 @@ jobs:
         run: zig fmt --check build.zig src
       - run: zig build
       - run: zig build test
+      - run: zig test src/root.zig
       - run: zig build test -Doptimize=ReleaseSafe
       - run: zig build test -Doptimize=ReleaseFast
       - run: zig build test -Doptimize=ReleaseSmall
@@ -37,6 +38,13 @@ jobs:
       - run: zig build -Dtarget=x86_64-linux-gnu
       - run: zig build -Dtarget=aarch64-linux-gnu
       - run: zig build -Dtarget=x86_64-macos
+
+  native-adapters:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cc -std=c11 -Wall -Wextra -Werror -c examples/native_poll.c -o /tmp/koko-native-poll.o
+      - run: cc -std=c11 -Wall -Wextra -Werror -c examples/native_epoll.c -o /tmp/koko-native-epoll.o
 
   fuzz:
     runs-on: ubuntu-latest

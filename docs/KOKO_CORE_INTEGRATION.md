@@ -24,8 +24,8 @@ koko-core checkout is `bff2665cbb564ef06357a79e6e9ab859b480ffa2`.
 3. Supply fresh CSPRNG mask keys for every client-originated frame.
 4. Feed readable bytes without discarding unconsumed input; drain `Pump.next`
    before rearming reads.
-5. Acknowledge exactly the accepted byte count through `written` after
-   `writev`; retain borrowed queue segments until consumed.
+5. Acknowledge exactly the accepted byte count through `writtenAt` (or
+   `written`) after `writev`; retain borrowed queue segments until consumed.
 6. Drive `tick` from a monotonic clock and close the underlying transport after
    `finished()` or terminal error according to application policy.
 

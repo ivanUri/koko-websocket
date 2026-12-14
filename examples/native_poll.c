@@ -44,5 +44,7 @@ ptrdiff_t koko_writev(int fd, const void *a, size_t an, const void *b, size_t bn
 
 /* Caller supplies pollfd storage. No allocation or hidden socket ownership. */
 int koko_wait(struct pollfd *fds, size_t count, int timeout_ms) {
-    return poll(fds, count, timeout_ms);
+    int n;
+    do { n = poll(fds, count, timeout_ms); } while (n < 0 && errno == EINTR);
+    return n;
 }

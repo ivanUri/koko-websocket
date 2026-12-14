@@ -31,7 +31,7 @@ close the underlying transport after terminal failure.
 | Fragmentation abuse | bounded reassembly and explicit continuation state | unit tests; no long-running load test in this checkout |
 | Mask misuse | peer-role validation and overlap-safe unmasking | unit tests; key entropy is caller-owned |
 | Header injection/smuggling ambiguity | visible/token validation, exact terminator, body metadata rejection | handshake tests; full HTTP parser is out of scope |
-| Queue exhaustion/slow consumer | bounded ring queue and `Backpressure` | queue/nonblocking tests; scheduling policy is caller-owned |
+| Queue exhaustion/slow consumer | bounded ring queue, control reserve and `Backpressure` | queue/nonblocking/EOF tests; scheduling policy is caller-owned |
 | Stale connection handle | generation validation and non-wrapping retirement | pool regression test |
 | TLS/auth/origin abuse | not implemented in this codec | must be enforced by integration layer |
 | Compression bomb | no compression negotiation or decoder | RFC 7692 remains unsupported |
@@ -39,7 +39,9 @@ close the underlying transport after terminal failure.
 ## Release security position
 
 No known memory-corruption path was found in the exercised Zig paths, but this
-is not a sanitizer, kernel, TLS, or production-load audit. Release requires
+is not a sanitizer, kernel, TLS, or production-load audit. Terminal protocol
+failure, transport failure and read-half-close are explicit and tested, but
+the library still does not own socket cleanup. Release requires
 Linux/macOS/Windows native runtime tests, allocation/fault injection over all
 adapters, and Autobahn/interoperability evidence.
 
