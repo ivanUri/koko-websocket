@@ -125,3 +125,19 @@ Set `heartbeat` to a configured `ws.Heartbeat` and call `tick` from the event
 loop. Close the transport on terminal protocol or timeout errors; on normal
 close wait for `finished()`. Native socket polling, TLS and handshake I/O
 remain application responsibilities. No compression is negotiated.
+
+### Readiness adapters and connection pools
+
+`Pool(T)` manages caller-owned slots with constant-time insert/remove and
+versioned handles. Keep slot storage stable; remove connections only after
+unregistering their transport. Serialize access on the event-loop owner.
+
+`Pump` wraps the post-upgrade nonblocking driver. Register read/write interest
+using wantsRead/wantsWrite. On readiness call readReady/writeReady with a
+stream implementing read and writev; normalize EAGAIN/WSAEWOULDBLOCK to
+error.WouldBlock. Drain buffered events with next before rearming reads,
+including after write progress; retain application events until accepted.
+Use level-triggered readiness or explicitly reschedule unfinished work.
+Call driver.tick on a monotonic timer. EOF without a close handshake is
+abnormal; inspect driver.finished separately. Native OS registration and
+HTTP upgrade remain external to Pump.
