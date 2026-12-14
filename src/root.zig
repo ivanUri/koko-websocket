@@ -23,3 +23,10 @@ test {
 test {
     _ = @import("fuzz.zig");
 }
+
+pub const WriteQueue = @import("write_queue.zig").WriteQueue;
+pub const Heartbeat = @import("heartbeat.zig").Heartbeat;
+test {
+    _ = @import("write_queue.zig");
+    _ = @import("heartbeat.zig");
+}
