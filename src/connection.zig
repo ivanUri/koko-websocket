@@ -116,6 +116,8 @@ pub const Connection = struct {
             if (!h.opcode.isControl() and self.kind == .text)
                 try self.utf8.feed(out, h.fin and self.offset == h.len);
             if (self.offset != h.len) return null;
+            if (!h.opcode.isControl() and self.kind == .text and h.len == 0 and h.fin)
+                try self.utf8.feed("", true);
             self.current = null;
             if (h.opcode.isControl()) {
                 const payload = dest[0..h.len];
