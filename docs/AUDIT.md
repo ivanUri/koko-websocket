@@ -14,7 +14,7 @@ Toolchain: Zig `0.17.1`, matching `.zigversion`/`build.zig.zon` policy.
 | AUD-005 | P2 | `src/pool.zig:41` | Generation counter wrapped with `+%=` and could theoretically resurrect an ancient handle. | Fixed: retire a max-generation slot instead of recycling it. |
 | AUD-006 | P1 | `src/handshake.zig`, `src/session.zig` | HTTP/1.1 upgrade is intentionally bounded and strict, but timeout/TLS/origin/auth policy is caller-owned. | Documented delegation; not hidden as protocol support. |
 | AUD-007 | P1 | `examples/native_*.c`, `src/transport.zig` | Native readiness adapters are compile-time/example integrations, not a library-owned event loop with cross-platform runtime evidence. | Remains partial; platform matrix and integration gates are documented. |
-| AUD-008 | P1 | repository scope | RFC 7692 compression and RFC 8441/9220 HTTP/2/HTTP/3 bootstrapping are not implemented. | Explicitly unsupported/delegated; no false negotiation. |
+| AUD-008 | P1 | repository scope | RFC 8441/9220 HTTP/2/HTTP/3 bootstrapping remains outside this codec. | RFC 7692 now has an explicit bounded no-context profile; HTTP/2/3 remains delegated. |
 | AUD-009 | P1 | `src/nonblocking.zig` | A second receive after a protocol failure could enqueue another error-close and reset the close deadline. | Fixed: terminal receive is stable; one-shot close and deadline regression added. |
 | AUD-010 | P1 | `src/transport.zig` | `Pump.finished()` treated read EOF as complete even when output was still queued. | Fixed: EOF is a half-close and pending output must drain; transport-state tests added. |
 | AUD-011 | P2 | `src/nonblocking.zig`, `src/heartbeat.zig` | Heartbeat timeout started when ping was queued, conflating a stalled write with an unresponsive peer. | Fixed: heartbeat starts after acknowledged ping bytes; separate write-stall timeout added. |
@@ -28,4 +28,9 @@ and heartbeat write-versus-peer timing.
 
 No working-tree changes were overwritten. The repository was fetched and
 fast-forwarded from `origin/main` before implementation.
+
+The follow-up compression implementation adds explicit RFC 7692 handshake
+negotiation, RSV1-aware framing, stateless DEFLATE, caller-bounded expansion,
+and nonblocking round-trip coverage. It does not enable compression by default
+or implement context takeover.
 

@@ -43,7 +43,9 @@ test {
 
 pub const Pool = @import("pool.zig").Pool;
 pub const Pump = @import("transport.zig").Pump;
+pub const compression = @import("compression.zig");
 test {
     _ = @import("pool.zig");
     _ = @import("transport.zig");
+    _ = compression;
 }

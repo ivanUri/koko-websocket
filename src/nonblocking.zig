@@ -16,6 +16,7 @@ pub const Nonblocking = struct {
     conn: codec.Connection,
     queue: Queue,
     scratch: []u8,
+    compression_payload: ?[]u8 = null,
     heartbeat: ?Heartbeat = null,
     /// A heartbeat ping is not peer-outstanding until all of its wire bytes
     /// have been accepted by the transport. This prevents a slow socket from
@@ -28,7 +29,7 @@ pub const Nonblocking = struct {
 
     fn protocolClose(err: anyerror) []const u8 {
         return switch (err) {
-            error.InvalidUtf8 => "\x03\xef",
+            error.InvalidUtf8, error.InvalidCompression => "\x03\xef",
             error.PayloadTooLarge => "\x03\xf1",
             error.InvalidCloseLength,
             error.InvalidCloseCode,
@@ -51,6 +52,31 @@ pub const Nonblocking = struct {
         return .{ .conn = codec.Connection.init(peer, message), .queue = Queue.init(output), .scratch = scratch, .close_timeout_ms = close_timeout_ms };
     }
 
+    /// Compressed variant using the stateless no-context-takeover profile.
+    /// `compression_payload` is also used as the decompressor input scratch,
+    /// so it must be at least `message.len + 4` and large enough for the
+    /// largest compressed outbound message.
+    pub fn initCompressed(
+        peer: frame.Peer,
+        message: []u8,
+        decompressed: []u8,
+        output: []u8,
+        scratch: []u8,
+        compression_payload: []u8,
+        workspace: []u8,
+        close_timeout_ms: u64,
+    ) !Nonblocking {
+        if (output.len < reserve or scratch.len < reserve or close_timeout_ms == 0) return error.InvalidConfiguration;
+        const conn = try codec.Connection.initCompressed(peer, message, decompressed, compression_payload, workspace);
+        return .{
+            .conn = conn,
+            .queue = Queue.init(output),
+            .scratch = scratch,
+            .compression_payload = compression_payload,
+            .close_timeout_ms = close_timeout_ms,
+        };
+    }
+
     /// Fresh unpredictable key for every client frame; null for server frames.
     /// Data writes preserve capacity for one maximum-size automatic control reply.
     pub fn send(self: *Nonblocking, op: frame.Opcode, payload: []const u8, key: ?[4]u8, now: u64) !void {
@@ -61,6 +87,14 @@ pub const Nonblocking = struct {
         const encoded_len = try self.conn.write(self.scratch, op, payload, key);
         try self.queue.enqueue(self.scratch[0..encoded_len]);
         if (op == .close and self.close_started == null) self.close_started = self.last_now;
+    }
+
+    pub fn sendCompressed(self: *Nonblocking, op: frame.Opcode, payload: []const u8, key: ?[4]u8, now: u64) !void {
+        self.last_now = @max(self.last_now, now);
+        if (self.compression_payload == null) return error.CompressionNotNegotiated;
+        if (self.queue.available() < reserve) return error.Backpressure;
+        const encoded_len = try self.conn.writeCompressed(self.scratch, self.compression_payload.?, op, payload, key);
+        try self.queue.enqueue(self.scratch[0..encoded_len]);
     }
 
     /// Stop reading when capacity for an automatic reply is unavailable.
@@ -237,4 +271,54 @@ test "partial heartbeat writes preserve deadline across stale timestamps" {
     try std.testing.expectEqual(@as(?u64, 20), s.heartbeat.?.sent_at);
     try s.tick(24, nonce, null);
     try std.testing.expectError(error.HeartbeatTimeout, s.tick(25, nonce, null));
+}
+
+test "compressed nonblocking driver round trips negotiated RSV1 data" {
+    var message: [256]u8 = undefined;
+    var decompressed: [256]u8 = undefined;
+    var output: [512]u8 = undefined;
+    var scratch: [512]u8 = undefined;
+    var compression_payload: [512]u8 = undefined;
+    var workspace: [@import("compression.zig").workspace_size]u8 = undefined;
+    var s = try Nonblocking.initCompressed(
+        .client,
+        &message,
+        &decompressed,
+        &output,
+        &scratch,
+        &compression_payload,
+        &workspace,
+        100,
+    );
+    const text = "nonblocking compressed payload";
+    try s.sendCompressed(.text, text, null, 1);
+    const sent = s.pending();
+    const parsed = (try frame.parseWithRsv1(sent, .server, 256, true)).?;
+    try std.testing.expect(parsed.rsv1);
+    const decoded = try @import("compression.zig").decompress(parsed.payload, &decompressed, &compression_payload, &workspace);
+    try std.testing.expectEqualStrings(text, decoded);
+    try s.written(sent.len);
+
+    var client_wire: [512]u8 = undefined;
+    var client_compressed: [512]u8 = undefined;
+    const payload = try @import("compression.zig").compress(text, &client_compressed, &workspace);
+    const n = try frame.encodeWithRsv1(&client_wire, .text, true, payload, .{ 1, 2, 3, 4 }, true);
+    var input: []const u8 = client_wire[0..n];
+    const event = (try s.receive(&input, null, 2)).?;
+    try std.testing.expectEqualStrings(text, event.payload);
+}
+
+test "invalid compressed data queues a 1007 close" {
+    var message: [32]u8 = undefined;
+    var decompressed: [32]u8 = undefined;
+    var output: [256]u8 = undefined;
+    var scratch: [256]u8 = undefined;
+    var compression_payload: [64]u8 = undefined;
+    var workspace: [@import("compression.zig").workspace_size]u8 = undefined;
+    var s = try Nonblocking.initCompressed(.client, &message, &decompressed, &output, &scratch, &compression_payload, &workspace, 100);
+    var wire: [64]u8 = undefined;
+    const n = try frame.encodeWithRsv1(&wire, .binary, true, "\x00", .{ 1, 2, 3, 4 }, true);
+    var input: []const u8 = wire[0..n];
+    try std.testing.expectError(error.InvalidCompression, s.receive(&input, null, 1));
+    try std.testing.expectEqualStrings("\x88\x02\x03\xef", s.pending());
 }

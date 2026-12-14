@@ -34,7 +34,7 @@ close the underlying transport after terminal failure.
 | Queue exhaustion/slow consumer | bounded ring queue, control reserve and `Backpressure` | queue/nonblocking/EOF tests; scheduling policy is caller-owned |
 | Stale connection handle | generation validation and non-wrapping retirement | pool regression test |
 | TLS/auth/origin abuse | not implemented in this codec | must be enforced by integration layer |
-| Compression bomb | no compression negotiation or decoder | RFC 7692 remains unsupported |
+| Compression bomb | caller-bounded decompression output and no-context takeover | expansion is bounded by `decompressed`; fuzz/load coverage remains required |
 
 ## Release security position
 

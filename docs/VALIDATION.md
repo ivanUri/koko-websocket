@@ -48,8 +48,10 @@ These are test-only dependencies. Both directions used plain loopback WS.
 Each role returned 298 OK and 3 INFORMATIONAL (7.1.6, 7.13.1, 7.13.2),
 including close behavior. No FAILED or NON-STRICT outcomes.
 [Results by case](autobahn.csv). Groups 1–7, 9 and 10 only.
-No permessage-deflate or compression tests. Detailed local reports are
-under zig-out/autobahn and zig-out/autobahn-client.
+The historical Autobahn run did not exercise permessage-deflate. Current local
+coverage includes RFC 7692 handshake, raw DEFLATE, RSV1, expansion-bound and
+nonblocking round-trip tests; an updated external Autobahn compression run is
+still required before claiming full interoperability.
 
 ## Masking microbenchmark
 

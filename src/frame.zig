@@ -40,6 +40,9 @@ pub const EncodeError = error{
 pub const Frame = struct {
     fin: bool,
     opcode: Opcode,
+    /// RSV1 is the per-message extension bit. It is only accepted when the
+    /// caller explicitly enables an extension-aware parser.
+    rsv1: bool = false,
     /// Raw wire bytes, potentially still masked. Borrowed from parse() input.
     payload: []const u8,
     mask_key: ?[4]u8,
@@ -68,11 +71,19 @@ fn opcodeFromByte(value: u8) ParseError!Opcode {
 /// Parses one frame. Returns null for an incomplete frame.
 /// Caller must retain input bytes and enforce bounded read buffers.
 pub fn parse(input: []const u8, peer: Peer, max_payload_bytes: usize) ParseError!?Frame {
-    const h = (try parseHeader(input, peer, max_payload_bytes)) orelse return null;
+    return parseWithRsv1(input, peer, max_payload_bytes, false);
+}
+
+/// Parses one frame while optionally allowing RSV1 for a negotiated
+/// per-message extension. RSV1 is still rejected on continuation/control
+/// frames by `parseHeaderWithRsv1`.
+pub fn parseWithRsv1(input: []const u8, peer: Peer, max_payload_bytes: usize, allow_rsv1: bool) ParseError!?Frame {
+    const h = (try parseHeaderWithRsv1(input, peer, max_payload_bytes, allow_rsv1)) orelse return null;
     if (h.len > input.len - h.size) return null;
     return .{
         .fin = h.fin,
         .opcode = h.opcode,
+        .rsv1 = h.rsv1,
         .mask_key = h.key,
         .payload = input[h.size..][0..h.len],
         .bytes_consumed = h.size + h.len,
@@ -82,6 +93,7 @@ pub fn parse(input: []const u8, peer: Peer, max_payload_bytes: usize) ParseError
 pub const Header = struct {
     fin: bool,
     opcode: Opcode,
+    rsv1: bool,
     key: ?[4]u8,
     size: usize,
     len: usize,
@@ -89,13 +101,19 @@ pub const Header = struct {
 
 /// Checks lengths and masking without waiting for the payload.
 pub fn parseHeader(input: []const u8, peer: Peer, max_payload_bytes: usize) ParseError!?Header {
+    return parseHeaderWithRsv1(input, peer, max_payload_bytes, false);
+}
+
+pub fn parseHeaderWithRsv1(input: []const u8, peer: Peer, max_payload_bytes: usize, allow_rsv1: bool) ParseError!?Header {
     if (input.len < 2) return null;
     const a = input[0];
     const b = input[1];
-    if ((a & 0x70) != 0) return error.ReservedBitsSet;
+    const rsv1 = (a & 0x40) != 0;
+    if ((a & 0x30) != 0 or (rsv1 and !allow_rsv1)) return error.ReservedBitsSet;
 
     const fin = (a & 0x80) != 0;
     const op = try opcodeFromByte(a & 0x0f);
+    if (rsv1 and (op.isControl() or op == .continuation)) return error.ReservedBitsSet;
     const masked = (b & 0x80) != 0;
     if (masked != (peer == .client)) return error.WrongMasking;
     if (op.isControl() and !fin) return error.FragmentedControlFrame;
@@ -127,7 +145,7 @@ pub fn parseHeader(input: []const u8, peer: Peer, max_payload_bytes: usize) Pars
         key = .{ input[at], input[at + 1], input[at + 2], input[at + 3] };
         at += 4;
     }
-    return .{ .fin = fin, .opcode = op, .key = key, .size = at, .len = @intCast(len) };
+    return .{ .fin = fin, .opcode = op, .rsv1 = rsv1, .key = key, .size = at, .len = @intCast(len) };
 }
 
 /// Computes encoded frame size; includes variable header and optional mask key.
@@ -142,14 +160,20 @@ pub fn encodedSize(payload_len: usize, masked: bool) EncodeError!usize {
 /// Client callers must supply a fresh, CSPRNG-generated 4-byte mask key.
 /// Server callers must use null. Entropy generation is caller responsibility.
 pub fn encodeHeader(output: []u8, opcode: Opcode, fin: bool, payload_len: usize, mask_key: ?[4]u8) EncodeError!usize {
+    return encodeHeaderWithRsv1(output, opcode, fin, payload_len, mask_key, false);
+}
+
+pub fn encodeHeaderWithRsv1(output: []u8, opcode: Opcode, fin: bool, payload_len: usize, mask_key: ?[4]u8, rsv1: bool) EncodeError!usize {
     if (opcode.isControl() and !fin) return error.FragmentedControlFrame;
+    if (rsv1 and (opcode.isControl() or opcode == .continuation)) return error.FragmentedControlFrame;
     if (opcode.isControl() and payload_len > 125) return error.ControlPayloadTooLong;
     // RFC 6455 reserves the most-significant bit of the 64-bit extended
     // length. Reject values that cannot be represented on the wire.
     if (@as(u64, @intCast(payload_len)) > 0x7fff_ffff_ffff_ffff) return error.InvalidLength;
     const size = try encodedSize(payload_len, mask_key != null);
     if (output.len < size - payload_len) return error.BufferTooSmall;
-    output[0] = @as(u8, @backingInt(opcode)) | (if (fin) @as(u8, 0x80) else @as(u8, 0));
+    output[0] = @as(u8, @backingInt(opcode)) | (if (fin) @as(u8, 0x80) else @as(u8, 0)) |
+        (if (rsv1) @as(u8, 0x40) else @as(u8, 0));
 
     const mask_flag: u8 = if (mask_key != null) 0x80 else 0;
     var at: usize = 2;
@@ -180,9 +204,13 @@ pub fn encodeHeader(output: []u8, opcode: Opcode, fin: bool, payload_len: usize,
 
 /// Writes one complete frame using the shared header encoder.
 pub fn encode(output: []u8, opcode: Opcode, fin: bool, payload: []const u8, mask_key: ?[4]u8) EncodeError!usize {
+    return encodeWithRsv1(output, opcode, fin, payload, mask_key, false);
+}
+
+pub fn encodeWithRsv1(output: []u8, opcode: Opcode, fin: bool, payload: []const u8, mask_key: ?[4]u8, rsv1: bool) EncodeError!usize {
     const size = try encodedSize(payload.len, mask_key != null);
     if (output.len < size) return error.BufferTooSmall;
-    const at = try encodeHeader(output, opcode, fin, payload.len, mask_key);
+    const at = try encodeHeaderWithRsv1(output, opcode, fin, payload.len, mask_key, rsv1);
     if (mask_key) |key| mask(output[at..size], payload, key, 0) else @memcpy(output[at..size], payload);
     return size;
 }

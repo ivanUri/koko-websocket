@@ -1,5 +1,6 @@
 const std = @import("std");
 const frame = @import("frame.zig");
+const deflate = @import("compression.zig");
 
 pub const Event = struct {
     opcode: frame.Opcode,
@@ -64,6 +65,14 @@ const Utf8 = struct {
 };
 
 pub const Connection = struct {
+    pub const CompressionBuffers = struct {
+        /// Destination for the decompressed message event.
+        decompressed: []u8,
+        /// Temporary input space used to append RFC 7692's DEFLATE tail.
+        input_scratch: []u8,
+        /// DEFLATE history workspace. No allocator is used.
+        workspace: []u8,
+    };
     pub const State = enum { open, close_sent, close_received, closed, failed };
     utf8: Utf8 = .{},
     peer: frame.Peer,
@@ -76,9 +85,32 @@ pub const Connection = struct {
     control: [125]u8 = undefined,
     kind: ?frame.Opcode = null,
     length: usize = 0,
+    compression: ?CompressionBuffers = null,
+    compressed_message: bool = false,
 
     pub fn init(peer: frame.Peer, storage: []u8) Connection {
         return .{ .peer = peer, .storage = storage };
+    }
+
+    /// Enables the stateless `permessage-deflate` profile. The negotiated
+    /// handshake must guarantee no context takeover in both directions. The
+    /// normal `init` path remains strict RFC 6455 and rejects RSV1.
+    pub fn initCompressed(
+        peer: frame.Peer,
+        storage: []u8,
+        decompressed: []u8,
+        input_scratch: []u8,
+        workspace: []u8,
+    ) !Connection {
+        if (input_scratch.len < storage.len + 4 or workspace.len < deflate.workspace_size)
+            return error.InvalidCompressionConfiguration;
+        var result = init(peer, storage);
+        result.compression = .{
+            .decompressed = decompressed,
+            .input_scratch = input_scratch,
+            .workspace = workspace,
+        };
+        return result;
     }
 
     /// Consume input up to one event. Event bytes expire on the next read.
@@ -90,13 +122,20 @@ pub const Connection = struct {
                 self.header[self.used] = input.*[0];
                 self.used += 1;
                 input.* = input.*[1..];
-                const h = (try frame.parseHeader(self.header[0..self.used], self.peer, @max(125, self.storage.len - self.length))) orelse continue;
+                const h = (try frame.parseHeaderWithRsv1(
+                    self.header[0..self.used],
+                    self.peer,
+                    @max(125, self.storage.len - self.length),
+                    self.compression != null,
+                )) orelse continue;
                 if (!h.opcode.isControl()) {
                     if (h.opcode == .continuation) {
                         if (self.kind == null) return error.UnexpectedContinuation;
+                        if (h.rsv1) return error.ReservedBitsSet;
                     } else {
                         if (self.kind != null) return error.ExpectedContinuation;
                         self.kind = h.opcode;
+                        self.compressed_message = h.rsv1;
                     }
                     if (h.len > self.storage.len - self.length) return error.PayloadTooLarge;
                 }
@@ -113,10 +152,10 @@ pub const Connection = struct {
             } else @memcpy(out, input.*[0..n]);
             input.* = input.*[n..];
             self.offset += n;
-            if (!h.opcode.isControl() and self.kind == .text)
+            if (!h.opcode.isControl() and self.kind == .text and !self.compressed_message)
                 try self.utf8.feed(out, h.fin and self.offset == h.len);
             if (self.offset != h.len) return null;
-            if (!h.opcode.isControl() and self.kind == .text and h.len == 0 and h.fin)
+            if (!h.opcode.isControl() and self.kind == .text and h.len == 0 and h.fin and !self.compressed_message)
                 try self.utf8.feed("", true);
             self.current = null;
             if (h.opcode.isControl()) {
@@ -128,16 +167,34 @@ pub const Connection = struct {
                     self.state = if (self.state == .close_sent) .closed else .close_received;
                     self.kind = null;
                     self.length = 0;
+                    self.compressed_message = false;
                 }
                 return .{ .opcode = h.opcode, .payload = payload };
             }
             self.length += h.len;
             if (!h.fin) continue;
-            const data = self.storage[0..self.length];
+            var data: []const u8 = self.storage[0..self.length];
             const kind = self.kind.?;
+
+            if (self.compressed_message) {
+                const buffers = self.compression orelse return error.ReservedBitsSet;
+                data = deflate.decompress(
+                    data,
+                    buffers.decompressed,
+                    buffers.input_scratch,
+                    buffers.workspace,
+                ) catch |err| {
+                    return switch (err) {
+                        error.BufferTooSmall => error.PayloadTooLarge,
+                        error.InvalidData => error.InvalidCompression,
+                    };
+                };
+                if (kind == .text and !std.unicode.utf8ValidateSlice(data)) return error.InvalidUtf8;
+            }
 
             self.kind = null;
             self.length = 0;
+            self.compressed_message = false;
             if (self.state == .open) return .{ .opcode = kind, .payload = data };
         }
         return null;
@@ -161,6 +218,32 @@ pub const Connection = struct {
         const n = try frame.encode(out, op, true, data, key);
         if (op == .close) self.state = if (self.state == .open) .close_sent else .closed;
         return n;
+    }
+
+    /// Compress and encode one complete data message with RSV1. This is
+    /// intentionally explicit: callers can fall back to `write` for small or
+    /// incompressible messages and keep compression policy at the application
+    /// layer.
+    pub fn writeCompressed(
+        self: *Connection,
+        out: []u8,
+        compressed_payload: []u8,
+        op: frame.Opcode,
+        data: []const u8,
+        key: ?[4]u8,
+    ) !usize {
+        if (self.compression == null) return error.CompressionNotNegotiated;
+        switch (self.state) {
+            .open => {},
+            .close_received => return error.ConnectionClosed,
+            else => return error.ConnectionClosed,
+        }
+        if (op != .text and op != .binary) return error.CompressionUnsupported;
+        if ((self.peer == .server) != (key != null)) return error.WrongMasking;
+        if (op == .text and !std.unicode.utf8ValidateSlice(data)) return error.InvalidUtf8;
+        const buffers = self.compression.?;
+        const compressed = try deflate.compress(data, compressed_payload, buffers.workspace);
+        return frame.encodeWithRsv1(out, op, true, compressed, key, true);
     }
 
     /// Respond before reading again. A server must not echo client-only 1010.
@@ -284,4 +367,56 @@ test "empty terminal frame accepts complete UTF-8" {
     const event = (try c.read(&bytes)).?;
     try t.expectEqual(frame.Opcode.text, event.opcode);
     try t.expectEqualStrings("¢", event.payload);
+}
+
+test "negotiated per-message deflate round trips with RSV1" {
+    var storage: [256]u8 = undefined;
+    var decompressed: [256]u8 = undefined;
+    var input_scratch: [260]u8 = undefined;
+    var workspace: [deflate.workspace_size]u8 = undefined;
+    var compressed: [256]u8 = undefined;
+    var wire: [512]u8 = undefined;
+    const message = "compressible compressible compressible";
+
+    var server = try Connection.initCompressed(.client, &storage, &decompressed, &input_scratch, &workspace);
+    const payload = try deflate.compress(message, &compressed, &workspace);
+    const n = try frame.encodeWithRsv1(&wire, .text, true, payload, test_key, true);
+    var input: []const u8 = wire[0..n];
+    const event = (try server.read(&input)).?;
+    try t.expectEqual(frame.Opcode.text, event.opcode);
+    try t.expectEqualStrings(message, event.payload);
+
+    var output: [512]u8 = undefined;
+    const written = try server.writeCompressed(&output, &compressed, .text, message, null);
+    const parsed = (try frame.parseWithRsv1(output[0..written], .server, 256, true)).?;
+    try t.expect(parsed.rsv1);
+    const decoded = try deflate.decompress(parsed.payload, &decompressed, &input_scratch, &workspace);
+    try t.expectEqualStrings(message, decoded);
+}
+
+test "RSV1 requires explicit extension negotiation" {
+    var wire: [64]u8 = undefined;
+    const n = try frame.encodeWithRsv1(&wire, .binary, true, "x", null, true);
+    try t.expectError(error.ReservedBitsSet, frame.parse(wire[0..n], .server, 64));
+}
+
+test "compressed message may be fragmented with control frames interleaved" {
+    var storage: [256]u8 = undefined;
+    var decompressed: [256]u8 = undefined;
+    var input_scratch: [260]u8 = undefined;
+    var workspace: [deflate.workspace_size]u8 = undefined;
+    var compressed: [256]u8 = undefined;
+    var wire: [512]u8 = undefined;
+    const message = "fragmented compressed message";
+    const payload = try deflate.compress(message, &compressed, &workspace);
+    const split = payload.len / 2;
+    const first = try frame.encodeWithRsv1(&wire, .text, false, payload[0..split], test_key, true);
+    const ping = try frame.encode(wire[first..], .ping, true, "x", test_key);
+    const last = try frame.encode(wire[first + ping ..], .continuation, true, payload[split..], .{ 4, 3, 2, 1 });
+    var server = try Connection.initCompressed(.client, &storage, &decompressed, &input_scratch, &workspace);
+    var input: []const u8 = wire[0 .. first + ping + last];
+    const event = (try server.read(&input)).?;
+    try t.expectEqual(frame.Opcode.ping, event.opcode);
+    const message_event = (try server.read(&input)).?;
+    try t.expectEqualStrings(message, message_event.payload);
 }

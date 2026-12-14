@@ -10,8 +10,8 @@ Before 1.0:
 - Validate the transport example on more platforms and exercise long-running
   connections and concurrent peers in a real application.
 - Integrate with Koko Core separately and run CDP and WPT regressions.
-- Review API stability and release packaging. Compression is outside the
-  current unextended RFC 6455 profile.
+- Review API stability and release packaging. The optional compression profile
+  is bounded and stateless; context takeover remains deliberately unsupported.
 
 ## Hardening work (December 2026)
 
@@ -28,6 +28,6 @@ The runtime correctness batch now defines terminal protocol, transport and
 heartbeat transitions in `docs/STATE_MACHINE.md`, preserves output across read
 EOF, and adds explicit write-stall handling. Remaining work: per-connection
 read/write deadlines beyond the close/heartbeat contracts, independent
-cross-platform echo servers, real concurrent-load benchmarks, current
-Autobahn reruns and a documented optional compression strategy. Avoid claiming
+cross-platform echo servers, real concurrent-load benchmarks and current
+Autobahn reruns. Avoid claiming
 completion of these features until verified by CI and interoperability tests.

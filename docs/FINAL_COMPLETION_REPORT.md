@@ -10,6 +10,14 @@ This batch hardened the existing RFC 6455 codec and nonblocking adapters. It
 does not turn the package into a complete WebSocket server, HTTP/2/3 stack,
 TLS layer or browser WebSocket implementation.
 
+## Follow-up: bounded RFC 7692 profile
+
+The subsequent hardening pass adds explicit `permessage-deflate` negotiation,
+RSV1-aware frames, stateless raw DEFLATE, caller-bounded decompression, and
+`Connection`/`Nonblocking` opt-in APIs. Context takeover remains unsupported,
+and the default RFC 6455 path is unchanged. Local coverage is now 57 tests;
+current Autobahn compression interoperability is still pending.
+
 ## Changes in this batch
 
 - reject the reserved high bit in encoded 64-bit frame lengths;
@@ -63,6 +71,7 @@ Provisional score: **66/100**, not a completion percentage.
 `NO-GO` for stable production release. P1 gaps remain in native runtime
 execution on all supported operating systems, concurrent server/client
 integration, TLS/application policy and current full interoperability runs.
-Compression and HTTP/2/HTTP/3 are explicitly unsupported/delegated, not
-silently marked complete.
+Context-takeover compression and HTTP/2/HTTP/3 remain explicitly
+unsupported/delegated, not silently marked complete. The bounded stateless
+RFC 7692 profile is covered by the follow-up section above.
 

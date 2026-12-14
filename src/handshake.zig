@@ -6,6 +6,71 @@ const eq = std.ascii.eqlIgnoreCase;
 const b64 = std.base64.standard;
 pub const max_header = 16384;
 
+/// The only compression profile implemented by koko-websocket. Both sides
+/// reset the DEFLATE window for every message, so the codec remains bounded by
+/// caller-owned workspaces.
+pub const PerMessageDeflate = struct {
+    pub const offer = "permessage-deflate; client_no_context_takeover; server_no_context_takeover";
+    pub const response = offer;
+
+    pub fn offered(header: Bytes) bool {
+        var extensions = mem.splitScalar(u8, header, ',');
+        while (extensions.next()) |extension| {
+            var parameters = mem.splitScalar(u8, extension, ';');
+            const name = mem.trim(u8, parameters.next() orelse "", " \t");
+            if (eq(name, "permessage-deflate")) return true;
+        }
+        return false;
+    }
+
+    /// Validate only the parameters this implementation understands. Other
+    /// extension names in the same header are ignored and can be negotiated by
+    /// another layer.
+    pub fn validOffer(header: Bytes) bool {
+        var extensions = mem.splitScalar(u8, header, ',');
+        while (extensions.next()) |extension| {
+            var parameters = mem.splitScalar(u8, extension, ';');
+            const name = mem.trim(u8, parameters.next() orelse "", " \t");
+            if (!eq(name, "permessage-deflate")) continue;
+            var seen_client_no_context = false;
+            var seen_server_no_context = false;
+            var seen_client_window = false;
+            var seen_server_window = false;
+            while (parameters.next()) |raw| {
+                const parameter = mem.trim(u8, raw, " \t");
+                const equals = mem.findScalar(u8, parameter, '=');
+                const parameter_name = mem.trim(u8, if (equals) |i| parameter[0..i] else parameter, " \t");
+                const value = if (equals) |i| mem.trim(u8, parameter[i + 1 ..], " \t") else null;
+                if (eq(parameter_name, "client_no_context_takeover")) {
+                    if (value != null or seen_client_no_context) return false;
+                    seen_client_no_context = true;
+                } else if (eq(parameter_name, "server_no_context_takeover")) {
+                    if (value != null or seen_server_no_context) return false;
+                    seen_server_no_context = true;
+                } else if (eq(parameter_name, "client_max_window_bits")) {
+                    if (seen_client_window) return false;
+                    if (value) |v| {
+                        const bits = std.fmt.parseInt(u8, v, 10) catch return false;
+                        if (bits < 8 or bits > 15) return false;
+                    }
+                    seen_client_window = true;
+                } else if (eq(parameter_name, "server_max_window_bits")) {
+                    if (seen_server_window or value == null) return false;
+                    const bits = std.fmt.parseInt(u8, value.?, 10) catch return false;
+                    if (bits < 8 or bits > 15) return false;
+                    seen_server_window = true;
+                } else return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    pub fn validResponse(header: Bytes) bool {
+        return mem.eql(u8, mem.trim(u8, header, " \t"), response);
+    }
+};
+
 pub fn acceptKey(key: Bytes) [28]u8 {
     var sha = std.crypto.hash.Sha1.init(.{});
     sha.update(key);
@@ -26,6 +91,11 @@ pub fn clientKey(random: [16]u8) [24]u8 {
 fn visible(s: Bytes) bool {
     for (s) |c| if (c < 33 or c > 126) return false;
     return s.len != 0;
+}
+fn fieldValue(s: Bytes) bool {
+    if (s.len == 0) return false;
+    for (s) |c| if ((c < 32 and c != '\t') or c == 127) return false;
+    return true;
 }
 fn token(s: Bytes) bool {
     for (s) |c| if (!std.ascii.isAlphanumeric(c) and mem.findScalar(u8, "!#$%&'*+-.^_|~\x60", c) == null) return false;
@@ -71,6 +141,7 @@ pub const Request = struct {
     offered_fields: [16]Bytes = @splat(""),
     offered_count: usize = 0,
     origin: ?Bytes = null,
+    extensions: ?Bytes = null,
 
     pub fn select(self: Request, supported: []const Bytes) ?Bytes {
         if (self.offered_count > self.offered_fields.len) return null;
@@ -99,6 +170,7 @@ pub const Request = struct {
             try protocolFields(self.offered_fields[0..self.offered_count]);
         } else if (self.offered) |p| try protocols(p);
         if (self.origin) |o| if (!visible(o)) return error.BadOrigin;
+        if (self.extensions) |extension| if (!fieldValue(extension)) return error.BadExtension;
     }
 
     pub fn encode(self: Request, out: []u8) !Bytes {
@@ -111,20 +183,51 @@ pub const Request = struct {
             try appendFmt(&remaining, "Sec-WebSocket-Protocol: {s}\r\n", .{offers});
         }
         if (self.origin) |origin| try appendFmt(&remaining, "Origin: {s}\r\n", .{origin});
+        if (self.extensions) |extensions| try appendFmt(&remaining, "Sec-WebSocket-Extensions: {s}\r\n", .{extensions});
         try appendFmt(&remaining, "\r\n", .{});
         return out[0 .. out.len - remaining.len];
     }
 
     pub fn response(self: Request, out: []u8, selected: ?Bytes) !Bytes {
+        return self.responseWithExtensions(out, selected, null);
+    }
+
+    pub fn responseWithDeflate(self: Request, out: []u8, selected: ?Bytes) !Bytes {
+        const extension: ?Bytes = if (self.extensions) |offer| if (PerMessageDeflate.validOffer(offer)) PerMessageDeflate.response[0..] else null else null;
+        return self.responseWithExtensions(out, selected, extension);
+    }
+
+    fn responseWithExtensions(self: Request, out: []u8, selected: ?Bytes, extension: ?Bytes) !Bytes {
         try self.check();
         if (selected) |p| if (!token(p) or !self.hasOffer(p)) return error.BadProtocol;
-        return std.fmt.bufPrint(out, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {s}\r\n{s}{s}{s}\r\n", .{ acceptKey(self.key), if (selected != null) "Sec-WebSocket-Protocol: " else "", selected orelse "", if (selected != null) "\r\n" else "" });
+        return std.fmt.bufPrint(out, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {s}\r\n{s}{s}{s}{s}{s}{s}\r\n", .{
+            acceptKey(self.key),
+            if (selected != null) "Sec-WebSocket-Protocol: " else "",
+            selected orelse "",
+            if (selected != null) "\r\n" else "",
+            if (extension != null) "Sec-WebSocket-Extensions: " else "",
+            extension orelse "",
+            if (extension != null) "\r\n" else "",
+        });
     }
 
     pub fn verify(self: Request, bytes: Bytes) !?Bytes {
-        const h = try parse(bytes, true);
+        return self.verifyWithExtensions(bytes, false);
+    }
+
+    pub fn verifyWithDeflate(self: Request, bytes: Bytes) !?Bytes {
+        return self.verifyWithExtensions(bytes, true);
+    }
+
+    fn verifyWithExtensions(self: Request, bytes: Bytes, allow_deflate: bool) !?Bytes {
+        const h = try parse(bytes, true, allow_deflate);
         if (!mem.eql(u8, h.accept orelse return error.BadAccept, &acceptKey(self.key))) return error.BadAccept;
         if (h.protocol) |p| if (!token(p) or !self.hasOffer(p)) return error.BadProtocol;
+        if (allow_deflate) {
+            const offer = self.extensions orelse return error.CompressionNotNegotiated;
+            const extension = h.extensions orelse return error.CompressionNotNegotiated;
+            if (!PerMessageDeflate.validResponse(extension) or !PerMessageDeflate.validOffer(offer)) return error.BadExtension;
+        } else if (h.extensions != null) return error.UnsupportedHeader;
         return h.protocol;
     }
 };
@@ -140,6 +243,7 @@ const Headers = struct {
     protocol_fields: [16]Bytes = undefined,
     protocol_count: usize = 0,
     length: ?Bytes = null,
+    extensions: ?Bytes = null,
 };
 fn once(slot: *?Bytes, v: Bytes) !void {
     if (slot.* != null) return error.DuplicateHeader;
@@ -150,7 +254,7 @@ fn appendFmt(out: *[]u8, comptime format: []const u8, args: anytype) !void {
     const written = try std.fmt.bufPrint(out.*, format, args);
     out.* = out.*[written.len..];
 }
-fn parse(bytes: Bytes, response: bool) !Headers {
+fn parse(bytes: Bytes, response: bool, allow_deflate: bool) !Headers {
     if (bytes.len > max_header) return error.HeaderTooLarge;
     if ((mem.find(u8, bytes, "\r\n\r\n") orelse return error.IncompleteHeader) + 4 != bytes.len) return error.BadHeader;
     var it = mem.splitSequence(u8, bytes[0 .. bytes.len - 4], "\r\n");
@@ -184,7 +288,10 @@ fn parse(bytes: Bytes, response: bool) !Headers {
                 h.protocol_fields[h.protocol_count] = v;
                 h.protocol_count += 1;
             }
-        } else if (eq(name, "Content-Length")) try once(&h.length, v) else if (eq(name, "Transfer-Encoding") or (response and eq(name, "Sec-WebSocket-Extensions"))) return error.UnsupportedHeader;
+        } else if (eq(name, "Sec-WebSocket-Extensions")) {
+            if (response and !allow_deflate) return error.UnsupportedHeader;
+            try once(&h.extensions, v);
+        } else if (eq(name, "Content-Length")) try once(&h.length, v) else if (eq(name, "Transfer-Encoding")) return error.UnsupportedHeader;
     }
     if (!upgrade or !connection) return error.MissingUpgrade;
     if (h.length != null) return error.BadHeader;
@@ -194,9 +301,9 @@ fn parse(bytes: Bytes, response: bool) !Headers {
 }
 
 pub fn parseRequest(bytes: Bytes) !Request {
-    const h = try parse(bytes, false);
+    const h = try parse(bytes, false, false);
     if (!mem.eql(u8, h.version orelse "", "13")) return error.BadVersion;
-    const req = Request{ .path = h.path, .key = h.key orelse return error.BadKey, .host = h.host orelse return error.BadRequest, .offered = h.protocol, .offered_fields = h.protocol_fields, .offered_count = h.protocol_count, .origin = h.origin };
+    const req = Request{ .path = h.path, .key = h.key orelse return error.BadKey, .host = h.host orelse return error.BadRequest, .offered = h.protocol, .offered_fields = h.protocol_fields, .offered_count = h.protocol_count, .origin = h.origin, .extensions = h.extensions };
     try req.check();
     return req;
 }
@@ -263,4 +370,25 @@ test "accept repeated protocol offer fields and reject cross-field duplicates" {
     conflicting.offered_count = conflicting.offered_fields.len + 1;
     try std.testing.expectEqual(@as(?[]const u8, null), conflicting.select(&.{"chat"}));
     try std.testing.expectError(error.BadProtocol, conflicting.encode(&encoded));
+}
+
+test "negotiate bounded no-context per-message deflate" {
+    var request_buffer: [1024]u8 = undefined;
+    var response_buffer: [1024]u8 = undefined;
+    const request = Request{
+        .host = "example.org",
+        .path = "/chat",
+        .key = "dGhlIHNhbXBsZSBub25jZQ==",
+        .extensions = "permessage-deflate; client_max_window_bits",
+    };
+    const encoded = try request.encode(&request_buffer);
+    const parsed = try parseRequest(encoded);
+    try std.testing.expect(PerMessageDeflate.validOffer(parsed.extensions.?));
+    const response = try parsed.responseWithDeflate(&response_buffer, null);
+    try std.testing.expect(std.mem.indexOf(u8, response, "Sec-WebSocket-Extensions: permessage-deflate") != null);
+    _ = try request.verifyWithDeflate(response);
+
+    var invalid = response_buffer;
+    const invalid_response = try std.fmt.bufPrint(&invalid, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {s}\r\nSec-WebSocket-Extensions: permessage-deflate; unknown\r\n\r\n", .{acceptKey(request.key)});
+    try std.testing.expectError(error.BadExtension, request.verifyWithDeflate(invalid_response));
 }

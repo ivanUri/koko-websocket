@@ -127,7 +127,8 @@ Supply fresh cryptographically random client mask keys and monotonic times.
 Set `heartbeat` to a configured `ws.Heartbeat` and call `tick` from the event
 loop. Close the transport on terminal protocol or timeout errors; on normal
 close wait for `finished()`. Native socket polling, TLS and handshake I/O
-remain application responsibilities. No compression is negotiated.
+remain application responsibilities. Compression is not negotiated implicitly;
+see the opt-in profile below.
 
 ### Readiness adapters and connection pools
 
@@ -147,3 +148,16 @@ has been fully written. EOF without a close handshake is abnormal, but a read
 EOF is still a half-close and does not discard pending output; inspect
 `finished()` separately. Native OS registration and HTTP upgrade remain
 external to Pump. See [the state machine](docs/STATE_MACHINE.md).
+
+### Optional per-message compression
+
+The package exposes a bounded RFC 7692 profile. Opt in during the handshake
+with `ws.handshake.PerMessageDeflate.offer`, use
+`request.responseWithDeflate(...)` on the server and
+`request.verifyWithDeflate(...)` on the client, then construct
+`Connection.initCompressed(...)` or `Nonblocking.initCompressed(...)`.
+Use `writeCompressed`/`sendCompressed` only for complete text or binary
+messages. This profile uses `client_no_context_takeover` and
+`server_no_context_takeover`; compression is never enabled implicitly, and
+all decompression, compression and DEFLATE-history buffers remain caller-owned.
+The base `init`/`send` APIs remain unextended RFC 6455.
