@@ -140,25 +140,25 @@ pub fn encodedSize(payload_len: usize, masked: bool) EncodeError!usize {
 /// Writes one wire frame. Output and payload must not overlap.
 /// Client callers must supply a fresh, CSPRNG-generated 4-byte mask key.
 /// Server callers must use null. Entropy generation is caller responsibility.
-pub fn encode(output: []u8, opcode: Opcode, fin: bool, payload: []const u8, mask_key: ?[4]u8) EncodeError!usize {
+pub fn encodeHeader(output: []u8, opcode: Opcode, fin: bool, payload_len: usize, mask_key: ?[4]u8) EncodeError!usize {
     if (opcode.isControl() and !fin) return error.FragmentedControlFrame;
-    if (opcode.isControl() and payload.len > 125) return error.ControlPayloadTooLong;
-    const size = try encodedSize(payload.len, mask_key != null);
-    if (output.len < size) return error.BufferTooSmall;
+    if (opcode.isControl() and payload_len > 125) return error.ControlPayloadTooLong;
+    const size = try encodedSize(payload_len, mask_key != null);
+    if (output.len < size - payload_len) return error.BufferTooSmall;
     output[0] = @as(u8, @backingInt(opcode)) | (if (fin) @as(u8, 0x80) else @as(u8, 0));
 
     const mask_flag: u8 = if (mask_key != null) 0x80 else 0;
     var at: usize = 2;
-    if (payload.len <= 125) {
-        output[1] = mask_flag | @as(u8, @intCast(payload.len));
-    } else if (payload.len <= 65535) {
+    if (payload_len <= 125) {
+        output[1] = mask_flag | @as(u8, @intCast(payload_len));
+    } else if (payload_len <= 65535) {
         output[1] = mask_flag | 126;
-        output[2] = @intCast((payload.len >> 8) & 0xff);
-        output[3] = @intCast(payload.len & 0xff);
+        output[2] = @intCast((payload_len >> 8) & 0xff);
+        output[3] = @intCast(payload_len & 0xff);
         at += 2;
     } else {
         output[1] = mask_flag | 127;
-        const n: u64 = @intCast(payload.len);
+        const n: u64 = @intCast(payload_len);
         for (0..8) |i| {
             const shift: u6 = @intCast((7 - i) * 8);
             output[2 + i] = @intCast((n >> shift) & 0xff);
@@ -171,8 +171,15 @@ pub fn encode(output: []u8, opcode: Opcode, fin: bool, payload: []const u8, mask
             at += 1;
         }
     }
-    const dst = output[at..size];
-    if (mask_key) |key| mask(dst, payload, key, 0) else @memcpy(dst, payload);
+    return at;
+}
+
+/// Writes one complete frame using the shared header encoder.
+pub fn encode(output: []u8, opcode: Opcode, fin: bool, payload: []const u8, mask_key: ?[4]u8) EncodeError!usize {
+    const size = try encodedSize(payload.len, mask_key != null);
+    if (output.len < size) return error.BufferTooSmall;
+    const at = try encodeHeader(output, opcode, fin, payload.len, mask_key);
+    if (mask_key) |key| mask(output[at..size], payload, key, 0) else @memcpy(output[at..size], payload);
     return size;
 }
 
