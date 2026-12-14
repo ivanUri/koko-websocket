@@ -1,8 +1,10 @@
 # koko-websocket
 
-**0.5.0-dev · Zig 0.17.1 · MIT.** HTTP/1.1 Upgrade, RFC 6455 framing and
-blocking client/server sessions. The Zig module needs no external dependencies
-or allocator. The optional loopback example uses POSIX and OpenSSL.
+**0.5.0-dev · Zig 0.17.1 · MIT.** A dependency-free RFC 6455 codec with
+HTTP/1.1 Upgrade, blocking sessions, readiness-driven transport, bounded write
+queues, connection pools and heartbeat support. The library owns no sockets,
+TLS context or allocator; callers provide transport policy and cryptographic
+mask keys. The optional loopback example uses POSIX and OpenSSL.
 
 ## Choose an API
 
