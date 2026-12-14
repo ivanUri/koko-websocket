@@ -37,6 +37,12 @@ pub const WriteQueue = struct {
         return self.storage[self.head..][0..@min(self.len, self.storage.len - self.head)];
     }
 
+    /// Both readable ring segments, in wire order.
+    pub fn segments(self: *const WriteQueue) [2][]const u8 {
+        const first = self.peek();
+        return .{ first, self.storage[0..self.len - first.len] };
+    }
+
     pub fn consume(self: *WriteQueue, n: usize) !void {
         if (n > self.len) return error.InvalidConsumption;
         self.len -= n;
@@ -71,4 +77,14 @@ test "zero capacity and empty writes" {
     try q.consume(0);
     try std.testing.expectEqualStrings("", q.peek());
     try std.testing.expectError(error.Backpressure, q.enqueue("x"));
+}
+
+test "vectored ring drain" {
+    var buf: [8]u8 = undefined;
+    var q = WriteQueue.init(&buf);
+    try q.enqueue("abcdef");
+    try q.consume(5);
+    try q.enqueue("123456");
+    try std.testing.expectEqualStrings("f12", q.segments()[0]);
+    try std.testing.expectEqualStrings("3456", q.segments()[1]);
 }
